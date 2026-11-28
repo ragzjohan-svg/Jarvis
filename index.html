@@ -746,8 +746,9 @@ function _fetchSystemAlerts() {
     if (matchData && matchData.matches && matchData.matches.length > 0)
       alerts.push('🎯 ' + matchData.matches.length + ' buyer match' + (matchData.matches.length > 1 ? 'es' : '') + ' detected — check your email for details');
 
-    // 5. Today's new leads
+    // 5. Today's new leads (also keeps the stored leads copy fresh while Jarvis stays open)
     if (leadsData && !leadsData.error && leadsData.leads) {
+      jarvisSetCache('leads', leadsData);
       var todayLeads = leadsData.leads.filter(function(l){ return l.isToday; });
       if (todayLeads.length > 0)
         alerts.push('📋 ' + todayLeads.length + ' new lead' + (todayLeads.length > 1 ? 's' : '') + ' submitted today');
@@ -972,6 +973,41 @@ function callBackend(action, attempt) {
 var jarvisContractorMap = {}; // ic → name
 var jarvisCachedLeads = null;
 var jarvisCachedContractors = null;
+var jarvisCacheAt = { leads: 0, contractors: 0 };   // when each stored copy was last refreshed (ms)
+var JARVIS_FRESH_MS = 60 * 1000;                     // a stored copy younger than this is used as is
+
+function jarvisSetCache(kind, data) {
+  if (!data || data.error) return false;
+  if (kind === 'leads') { jarvisCachedLeads = data; jarvisCacheAt.leads = Date.now(); }
+  else { jarvisCachedContractors = data; jarvisCacheAt.contractors = Date.now(); }
+  return true;
+}
+
+function jarvisCacheAgeText(kind) {
+  var at = jarvisCacheAt[kind];
+  if (!at) return 'never loaded';
+  var m = Math.round((Date.now() - at) / 60000);
+  return m < 1 ? 'under 1 min old' : m + ' min old';
+}
+
+// Fresh data first. Falls back to the stored copy only if the live fetch fails.
+// Sets window._jarvisStale[kind] = minutes old when the stored copy had to be used.
+window._jarvisStale = { leads: 0, contractors: 0 };
+function jarvisGetFresh(kind, action, ms) {
+  var cached = (kind === 'leads') ? jarvisCachedLeads : jarvisCachedContractors;
+  window._jarvisStale[kind] = 0;
+  if (cached && (Date.now() - jarvisCacheAt[kind]) < JARVIS_FRESH_MS) return Promise.resolve(cached);
+  return Promise.race([
+    callBackend(action),
+    new Promise(function(_, reject){ setTimeout(function(){ reject(new Error('timeout')); }, ms || 8000); })
+  ]).then(function(data) {
+    if (jarvisSetCache(kind, data)) return data;
+    throw new Error('bad data');
+  }).catch(function() {
+    if (cached) window._jarvisStale[kind] = Math.max(1, Math.round((Date.now() - jarvisCacheAt[kind]) / 60000));
+    return cached || null;
+  });
+}
 
 function preloadData(){
   callBackend('getDirectory').then(function(data){
@@ -983,11 +1019,11 @@ function preloadData(){
   }).catch(function(){});
 
   callBackend('getLeads').then(function(data){
-    if(data && !data.error) jarvisCachedLeads = data;
+    jarvisSetCache('leads', data);
   }).catch(function(){});
 
   callBackend('getContractors').then(function(data){
-    if(data && !data.error) jarvisCachedContractors = data;
+    jarvisSetCache('contractors', data);
   }).catch(function(){});
 }
 // preloadData() now runs after the PIN is accepted (see checkPin), so it carries the session token
@@ -2145,8 +2181,8 @@ function handleCommand(text){
   var needsPending     = /pending product|product.*load|load.*product|product queue|products waiting|how many product|anything to load|emails? to load/.test(t);
 
   var fetches = [
-    (needsLeads||needsOverview)       ? (jarvisCachedLeads ? Promise.resolve(jarvisCachedLeads) : fetchWithTimeout('getLeads', 8000))             : Promise.resolve(null),
-    (needsContractors||needsOverview) ? (jarvisCachedContractors ? Promise.resolve(jarvisCachedContractors) : fetchWithTimeout('getContractors', 8000)) : Promise.resolve(null),
+    (needsLeads||needsOverview)       ? jarvisGetFresh('leads', 'getLeads', 8000)             : Promise.resolve(null),
+    (needsContractors||needsOverview) ? jarvisGetFresh('contractors', 'getContractors', 8000) : Promise.resolve(null),
     (needsFinancials||needsOverview)  ? fetchWithTimeout('getSummary', 25000)     : Promise.resolve(null),
     (needsStock||needsOverview)       ? fetchWithTimeout('getStock', 8000)        : Promise.resolve(null),
     (needsPending||needsOverview)     ? fetchWithTimeout('getPendingProducts', 5000) : Promise.resolve(null)
@@ -2183,6 +2219,7 @@ function handleCommand(text){
         else st.new++; // unknown statuses count as new
       });
       sys += 'LEADS: total='+leads.length+' new='+st.new+' contacted='+st.contacted+' won='+st.won+' lost='+st.lost+'\n';
+      if(window._jarvisStale.leads) sys += 'NOTE: the live lead refresh failed, so these lead figures are about '+window._jarvisStale.leads+' minutes old. Mention this briefly when you give lead counts.\n';
       sys += leads.slice(0,20).map(l=>'- '+(l.icName||resolveIC(l.icCode)||l.icCode)+' | '+l.clientName+' | '+l.status+' | '+l.timestamp).join('\n')+'\n\n';
     }
     if(ctData && !ctData.error){
@@ -3228,8 +3265,12 @@ function runDiagnostics() {
   lines.push('─'.repeat(42));
 
   // Cache status
-  lines.push('CACHE — LEADS      : ' + (jarvisCachedLeads ? 'Loaded (' + (jarvisCachedLeads.total || 0) + ' leads)' : 'Not loaded'));
-  lines.push('CACHE — CONTRACTORS: ' + (jarvisCachedContractors ? 'Loaded (' + (jarvisCachedContractors.contractors ? jarvisCachedContractors.contractors.length : 0) + ' active)' : 'Not loaded'));
+  var storedContacted = null;
+  if (jarvisCachedLeads && jarvisCachedLeads.leads) {
+    storedContacted = jarvisCachedLeads.leads.filter(function(l){ return String(l.status || '').toLowerCase().trim() === 'contacted'; }).length;
+  }
+  lines.push('CACHE — LEADS      : ' + (jarvisCachedLeads ? 'Loaded (' + (jarvisCachedLeads.total || 0) + ' leads, ' + storedContacted + ' contacted, ' + jarvisCacheAgeText('leads') + ')' : 'Not loaded'));
+  lines.push('CACHE — CONTRACTORS: ' + (jarvisCachedContractors ? 'Loaded (' + (jarvisCachedContractors.contractors ? jarvisCachedContractors.contractors.length : 0) + ' active, ' + jarvisCacheAgeText('contractors') + ')' : 'Not loaded'));
   lines.push('CACHE — DIRECTORY  : ' + (Object.keys(jarvisContractorMap).length ? 'Loaded (' + Object.keys(jarvisContractorMap).length + ' IC codes)' : 'Not loaded'));
   lines.push('─'.repeat(42));
   lines.push('BACKEND CONNECTIVITY — pinging endpoints…');
@@ -3273,8 +3314,15 @@ function runDiagnostics() {
       var ms = Date.now() - start;
       var detail = '';
       if (data && data.error) detail = ' — ERROR: ' + data.error.substring(0, 50);
-      else if (ep.action === 'getLeads' && data) detail = ' — ' + (data.total || 0) + ' leads';
-      else if (ep.action === 'getContractors' && data) detail = ' — ' + (data.contractors ? data.contractors.length : 0) + ' contractors';
+      else if (ep.action === 'getLeads' && data) {
+        var liveContacted = (data.leads || []).filter(function(l){ return String(l.status || '').toLowerCase().trim() === 'contacted'; }).length;
+        var odd = (data.leads || []).filter(function(l){ var s = String(l.status || '').toLowerCase().trim(); return s && ['new','contacted','won','lost'].indexOf(s) < 0; }).length;
+        detail = ' — ' + (data.total || 0) + ' leads, ' + liveContacted + ' contacted live';
+        if (storedContacted !== null && storedContacted !== liveContacted) detail += ' (stored copy said ' + storedContacted + ', now refreshed)';
+        if (odd) detail += ' · ⚠ ' + odd + ' with an unusual status';
+        jarvisSetCache('leads', data);
+      }
+      else if (ep.action === 'getContractors' && data) { detail = ' — ' + (data.contractors ? data.contractors.length : 0) + ' contractors'; jarvisSetCache('contractors', data); }
       else if (ep.action === 'getStock' && data) detail = ' — ' + (data.total || 0) + ' items';
       else if (ep.action === 'getSummary' && data && data.summary) detail = ' — income R' + data.summary.income;
       else if (ep.action === 'getDirectory' && data) detail = ' — ' + (data.directory ? data.directory.length : 0) + ' IC codes';
