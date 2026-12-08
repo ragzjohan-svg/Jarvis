@@ -5107,7 +5107,7 @@ function renderSellers() {
 }
 
 // ── Radar panel (leads and signals: shared posts + tender feed) ──
-var _radarItems = [], _radarTab = 'new', _radarFeed = null, _radarImg = '', _radarAlertMin = 75, _radarBusy = false;
+var _radarSignals = null, _radarItems = [], _radarTab = 'new', _radarFeed = null, _radarImg = '', _radarAlertMin = 75, _radarBusy = false;
 
 function openRadarPanel() {
   document.getElementById('radarPanelOverlay').style.display = 'flex';
@@ -5134,6 +5134,7 @@ function loadRadar() {
     if (!r || !r.ok) { box.innerHTML = '<div style="color:#ff6666;padding:20px;text-align:center;">Could not load Radar: ' + escHtml((r && r.error) || 'no answer') + '</div>'; return; }
     _radarItems = r.items || [];
     _radarFeed = r.feed || null;
+    _radarSignals = r.signals || null;
     _radarAlertMin = r.alertMin || 75;
     document.getElementById('radarCountLabel').textContent = r.fresh + ' new · ' + r.hot + ' strong · ' + r.total + ' saved';
     renderRadar();
@@ -5148,7 +5149,14 @@ function radarFeedLine() {
   else if (f.error) t = 'Tender feed problem: ' + f.error;
   else if (f.minsAgo === null) t = 'Tender feed: switched on, has not run yet.';
   else t = 'Tender feed: last ran ' + f.minsAgo + ' min ago' + (f.summary ? ' · ' + f.summary : '') + '.';
-  return '<div style="color:#475569;font-size:0.72rem;text-align:center;padding:12px 0 2px;">' + escHtml(t) + '</div>';
+  var g = _radarSignals, t2 = '';
+  if (g) {
+    if (!g.scheduled) t2 = 'News scanner: not switched on.';
+    else if (g.error) t2 = 'News scanner problem: ' + g.error;
+    else if (g.minsAgo === null) t2 = 'News scanner: switched on, has not run yet.';
+    else t2 = 'News scanner: last ran ' + g.minsAgo + ' min ago' + (g.summary ? ' · ' + g.summary : '') + '.';
+  }
+  return '<div style="color:#475569;font-size:0.72rem;text-align:center;padding:12px 0 2px;">' + escHtml(t) + (t2 ? '<br>' + escHtml(t2) : '') + '</div>';
 }
 
 function renderRadar() {
@@ -5184,7 +5192,7 @@ function radarId(key) { return 'rad_' + String(key).replace(/[^A-Za-z0-9]/g, '_'
 
 function radarCard(it) {
   var col = it.score >= _radarAlertMin ? '#22c55e' : (it.score >= 50 ? '#ffaa00' : '#64748b');
-  var kindLabel = { buyer: 'BUYER', seller: 'SELLER', dealer: 'DEALER', tender: 'TENDER', hire: 'HIRE', job: 'JOB', other: 'OTHER' }[it.kind] || 'OTHER';
+  var kindLabel = { buyer: 'BUYER', seller: 'SELLER', dealer: 'DEALER', tender: 'TENDER', signal: 'SIGNAL', hire: 'HIRE', job: 'JOB', other: 'OTHER' }[it.kind] || 'OTHER';
   var k = escHtml(it.key), id = radarId(it.key);
   var chip = 'display:inline-block;font-size:0.65rem;font-weight:700;letter-spacing:1px;border-radius:5px;padding:2px 7px;';
   var btn = 'display:inline-block;text-decoration:none;border-radius:7px;padding:8px 11px;font-size:0.72rem;font-weight:700;letter-spacing:1px;cursor:pointer;';
@@ -5208,9 +5216,9 @@ function radarCard(it) {
   h += '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;">';
   var tel = String(it.phone || '').replace(/[^0-9+]/g, '');
   if (tel) h += '<a href="tel:' + escHtml(tel) + '" style="' + btn + 'background:rgba(0,212,255,0.12);border:1px solid #00d4ff66;color:#00d4ff;">CALL</a>';
-  if (it.kind !== 'tender' && it.kind !== 'job') h += '<button data-key="' + k + '" onclick="radarDraft(this)" style="' + btn + 'background:rgba(255,170,0,0.12);border:1px solid #ffaa0066;color:#ffaa00;">✍ DRAFT REPLY</button>';
+  if (it.kind !== 'tender' && it.kind !== 'signal' && it.kind !== 'job') h += '<button data-key="' + k + '" onclick="radarDraft(this)" style="' + btn + 'background:rgba(255,170,0,0.12);border:1px solid #ffaa0066;color:#ffaa00;">✍ DRAFT REPLY</button>';
   if (it.link) h += '<a href="' + escHtml(it.link) + '" target="_blank" rel="noopener" style="' + btn + 'background:rgba(255,255,255,0.06);border:1px solid #ffffff33;color:#cbd5e1;">OPEN</a>';
-  if (it.kind === 'tender') {
+  if (it.kind === 'tender' || it.kind === 'signal') {
     var q = encodeURIComponent((it.who || it.title) + ' South Africa contact');
     h += '<a href="https://www.google.com/search?q=' + q + '" target="_blank" rel="noopener" style="' + btn + 'background:rgba(255,255,255,0.06);border:1px solid #ffffff33;color:#cbd5e1;">🔎 FIND CONTACT</a>';
   }
