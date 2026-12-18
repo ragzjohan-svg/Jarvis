@@ -2800,6 +2800,7 @@ function adCardHtml(i, a) {
   h += '<button onclick="adDone(' + i + ')" style="background:rgba(231,76,60,0.15);border:1px solid #e74c3c88;border-radius:6px;padding:5px 10px;color:#e74c3c;font-weight:700;font-size:0.75rem;cursor:pointer;white-space:nowrap;">🗑 DONE</button>';
   h += '</div>';
   h += '<div id="ad-price-' + i + '"></div>';
+  h += '<div id="ad-portal-' + i + '"></div>';
   h += '<div id="ad-media-' + i + '"></div>';
   if (a.watermarkedFolderUrl) {
     h += '<div style="padding:8px 14px;background:#0d1a0d;border-bottom:1px solid #00d4ff22;"><a href="' + adEsc(a.watermarkedFolderUrl) + '" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:6px;background:rgba(0,180,80,0.14);border:1px solid #00b45088;color:#00e676;text-decoration:none;border-radius:6px;padding:5px 14px;font-size:0.75rem;font-weight:700;letter-spacing:1px;">📷 VIEW WATERMARKED PHOTOS</a></div>';
@@ -2824,7 +2825,7 @@ function openAdsPanel() {
     _adS = {};
     var html = '';
     data.ads.forEach(function (a, i) {
-      _adS[i] = { ad: a, itemId: a.itemId || '', final: adStoreGet(a.itemId || ''), media: null, photos: [], collageBlob: null, collageUrl: '', gifBlob: null, gifUrl: '', gifBusy: false, loading: false };
+      _adS[i] = { ad: a, itemId: a.itemId || '', final: adStoreGet(a.itemId || ''), portal: adPortalFromServer(a.portalSent), media: null, photos: [], collageBlob: null, collageUrl: '', gifBlob: null, gifUrl: '', gifBusy: false, loading: false };
       html += adCardHtml(i, a);
     });
     html += '<div style="text-align:center;margin-top:8px;"><button onclick="clearAllAds()" style="font-family:\'Orbitron\',sans-serif;font-size:11px;letter-spacing:2px;padding:10px 28px;background:rgba(231,76,60,0.12);border:1px solid #e74c3c88;color:#e74c3c;border-radius:6px;cursor:pointer;">🗑 CLEAR ALL ADS</button></div>';
@@ -2901,14 +2902,79 @@ function adRefreshCard(i) {
   ta.value = adBuildText(st);
   ce.innerHTML = st.final ? adBtn('COPY AD' + (st.itemId ? ' + LINK' : ''), 'adCopy(' + i + ')', 'go') :
     '<span style="color:#8a8;font-size:0.76rem;">Confirm the final price to unlock COPY, the collage and the GIF.</span>';
+  adPortalRender(i);
 }
 function adConfirmPrice(i) {
   var st = _adS[i], inp = document.getElementById('ad-pin-' + i); if (!st || !inp) return;
   var v = String(inp.value || '').replace(/\D/g, '');
   if (v.length < 4) { alert('Type the final price in rand, for example 565000'); return; }
   if (v === adOwnerPrice(st.ad.ad) && !confirm('This is the same as the owner\'s price (no commission added). Use it anyway?')) return;
+  var goesOut = !(st.portal && (st.portal.state === 'sent' || st.portal.state === 'stuck'));
+  if (goesOut && !confirm('Confirm the final price R' + adFmt(v) + '?\n\nThe ad and its photos go to the portal straight away, once only. Changes made afterwards are not sent.')) return;
   st.final = v; adStoreSet(st.itemId, v);
   adRefreshCard(i); adStartMedia(i);
+  if (goesOut) adSendToPortal(i);
+}
+
+// ── portal: the confirmed ad is sent by the server (once only, the server keeps the record) ──
+function adPortalFromServer(cell) {
+  var c = String(cell || '').trim();
+  if (!c) return null;
+  return /^SENDING/i.test(c) ? { state: 'stuck', text: c } : { state: 'sent', text: c };
+}
+function adSendToPortal(i) {
+  var st = _adS[i]; if (!st || !st.final) return;
+  if (st.portal && (st.portal.state === 'sent' || st.portal.state === 'sending' || st.portal.state === 'stuck')) { adPortalRender(i); return; }
+  if (!st.itemId) { st.portal = { state: 'failed', text: 'This ad has no item number, so it cannot be sent to the portal.' }; adPortalRender(i); return; }
+  var text = adBuildText(st);
+  st.portal = { state: 'sending', text: '' }; adPortalRender(i);
+  var who = (typeof jarvisUserName !== 'undefined' && (jarvisUserName === 'Johan' || jarvisUserName === 'Luanne')) ? jarvisUserName : '';
+  var done = false;
+  var timer = setTimeout(function () {
+    if (done) return; done = true;
+    st.portal = { state: 'failed', text: 'No answer from the server yet. Press SEND TO PORTAL to check or try again (an ad can never go out twice).' };
+    adPortalRender(i);
+  }, 90000);
+  fetch(JARVIS_BACKEND, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'confirmAdPrice', itemId: st.itemId, price: st.final, text: text, user: who, token: jarvisToken })
+  }).then(function (r) { return r.json(); }).then(function (res) {
+    if (done) return; done = true; clearTimeout(timer);
+    if (res && res.authRequired) { jarvisAuthExpired(); st.portal = { state: 'failed', text: 'Your session expired. Enter your PIN, then press SEND TO PORTAL.' }; }
+    else if (res && res.ok) st.portal = { state: 'sent', text: res.sent || '', photos: res.photos, skipped: res.skippedPhotos };
+    else st.portal = { state: 'failed', text: (res && res.error) || 'Not sent.' };
+    adPortalRender(i);
+  }).catch(function () {
+    if (done) return; done = true; clearTimeout(timer);
+    st.portal = { state: 'failed', text: 'Could not reach the server. Press SEND TO PORTAL to try again (an ad can never go out twice).' };
+    adPortalRender(i);
+  });
+}
+function adPortalManual(i) {
+  if (!confirm('Send this ad and its photos to the portal now?\n\nIt is sent once only. Changes made afterwards are not sent.')) return;
+  var st = _adS[i]; if (st && st.portal && st.portal.state === 'failed') st.portal = null;
+  adSendToPortal(i);
+}
+function adPortalRender(i) {
+  var st = _adS[i], el = document.getElementById('ad-portal-' + i); if (!st || !el) return;
+  var p = st.portal, box = 'padding:8px 14px;border-bottom:1px solid #ffffff22;font-size:0.76rem;';
+  var h = '';
+  if (p && p.state === 'sent') {
+    h = '<div style="' + box + 'background:rgba(0,180,80,0.08);color:#00e676;font-weight:700;">\u2713 SENT TO PORTAL ' + adEsc(p.text) +
+        (p.photos ? ' \u00B7 ' + p.photos + ' photo' + (p.photos === 1 ? '' : 's') : '') +
+        '<div style="color:#8a8;font-weight:400;margin-top:2px;">Changes made after sending are not sent. Johan adds the commission line on the products admin page.</div></div>';
+  } else if (p && p.state === 'sending') {
+    h = '<div style="' + box + 'background:rgba(255,170,0,0.10);color:#ffb74d;font-weight:700;">Sending to the portal\u2026</div>';
+  } else if (p && p.state === 'stuck') {
+    h = '<div style="' + box + 'background:rgba(231,76,60,0.10);color:#ff8a80;font-weight:700;">\u26A0 A send started (' + adEsc(p.text) + ') but did not finish. Check the "Sent to portal" cell on the Stock tab before sending again.</div>';
+  } else if (p && p.state === 'failed') {
+    h = '<div style="' + box + 'background:rgba(231,76,60,0.10);color:#ff8a80;"><b>\u26A0 NOT SENT TO PORTAL.</b> ' + adEsc(p.text) +
+        '<div style="margin-top:6px;">' + adBtn('SEND TO PORTAL', 'adPortalManual(' + i + ')', 'go') + '</div></div>';
+  } else if (st.final) {
+    h = '<div style="' + box + 'color:#9aa;">Not sent to the portal yet. ' + adBtn('SEND TO PORTAL', 'adPortalManual(' + i + ')', 'plain') + '</div>';
+  }
+  el.innerHTML = h;
 }
 function adChangePrice(i) {
   var st = _adS[i]; if (!st) return;
