@@ -2922,6 +2922,30 @@ function adPortalFromServer(cell) {
   if (!c) return null;
   return /^SENDING/i.test(c) ? { state: 'stuck', text: c } : { state: 'sent', text: c };
 }
+// The poster (collage picture) is built in this browser. Wait until the newest one, with the confirmed price on it, is ready.
+function adPosterReady(st) { return !!(st.collageReady && st.collageBlob && String(st.collagePrice) === String(st.final)); }
+function adBlobToB64(blob) {
+  return new Promise(function (resolve, reject) {
+    var fr = new FileReader();
+    fr.onload = function () { var s = String(fr.result || ''); var k = s.indexOf(','); resolve(k >= 0 ? s.substring(k + 1) : ''); };
+    fr.onerror = function () { reject(new Error('read')); };
+    fr.readAsDataURL(blob);
+  });
+}
+function adWaitForPoster(i, st) {
+  return new Promise(function (resolve, reject) {
+    var t0 = Date.now();
+    (function tick() {
+      if (adPosterReady(st)) { resolve(); return; }
+      if (!st.loading && !st.photos.length) {
+        if (st.mediaTried) { reject(new Error('The poster could not be built (no photos could be loaded for this item).')); return; }
+        st.mediaTried = true; adStartMedia(i);
+      }
+      if (Date.now() - t0 > 75000) { reject(new Error('The poster was not ready in time.')); return; }
+      setTimeout(tick, 700);
+    })();
+  });
+}
 function adSendToPortal(i) {
   var st = _adS[i]; if (!st || !st.final) return;
   if (st.portal && (st.portal.state === 'sent' || st.portal.state === 'sending' || st.portal.state === 'stuck')) { adPortalRender(i); return; }
@@ -2934,21 +2958,26 @@ function adSendToPortal(i) {
     if (done) return; done = true;
     st.portal = { state: 'failed', text: 'No answer from the server yet. Press SEND TO PORTAL to check or try again (an ad can never go out twice).' };
     adPortalRender(i);
-  }, 90000);
-  fetch(JARVIS_BACKEND, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ action: 'confirmAdPrice', itemId: st.itemId, price: st.final, text: text, user: who, token: jarvisToken })
-  }).then(function (r) { return r.json(); }).then(function (res) {
-    if (done) return; done = true; clearTimeout(timer);
-    if (res && res.authRequired) { jarvisAuthExpired(); st.portal = { state: 'failed', text: 'Your session expired. Enter your PIN, then press SEND TO PORTAL.' }; }
-    else if (res && res.ok) st.portal = { state: 'sent', text: res.sent || '', photos: res.photos, skipped: res.skippedPhotos };
-    else st.portal = { state: 'failed', text: (res && res.error) || 'Not sent.' };
-    adPortalRender(i);
-  }).catch(function () {
-    if (done) return; done = true; clearTimeout(timer);
-    st.portal = { state: 'failed', text: 'Could not reach the server. Press SEND TO PORTAL to try again (an ad can never go out twice).' };
-    adPortalRender(i);
+  }, 170000);
+  function fail(msg) { if (done) return; done = true; clearTimeout(timer); st.portal = { state: 'failed', text: msg }; adPortalRender(i); }
+  adWaitForPoster(i, st).then(function () { return adBlobToB64(st.collageBlob); }).then(function (poster) {
+    if (done) return;
+    if (!poster) { fail('The poster picture could not be read. Press SEND TO PORTAL to try again.'); return; }
+    return fetch(JARVIS_BACKEND, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'confirmAdPrice', itemId: st.itemId, price: st.final, text: text, user: who, poster: poster, token: jarvisToken })
+    }).then(function (r) { return r.json(); }).then(function (res) {
+      if (done) return; done = true; clearTimeout(timer);
+      if (res && res.authRequired) { jarvisAuthExpired(); st.portal = { state: 'failed', text: 'Your session expired. Enter your PIN, then press SEND TO PORTAL.' }; }
+      else if (res && res.ok) st.portal = { state: 'sent', text: res.sent || '', poster: !!res.poster, warn: !!res.emojiBroken };
+      else st.portal = { state: 'failed', text: (res && res.error) || 'Not sent.' };
+      adPortalRender(i);
+    });
+  }).catch(function (e) {
+    var m = e && e.message ? e.message : '';
+    if (/poster/i.test(m)) fail(m + ' Press SEND TO PORTAL to try again (an ad can never go out twice).');
+    else fail('Could not reach the server. Press SEND TO PORTAL to try again (an ad can never go out twice).');
   });
 }
 function adPortalManual(i) {
@@ -2962,7 +2991,8 @@ function adPortalRender(i) {
   var h = '';
   if (p && p.state === 'sent') {
     h = '<div style="' + box + 'background:rgba(0,180,80,0.08);color:#00e676;font-weight:700;">\u2713 SENT TO PORTAL ' + adEsc(p.text) +
-        (p.photos ? ' \u00B7 ' + p.photos + ' photo' + (p.photos === 1 ? '' : 's') : '') +
+        (p.poster ? ' \u00B7 poster attached' : '') +
+        (p.warn ? '<div style="color:#ffb74d;font-weight:700;margin-top:4px;">\u26A0 The emojis in the sent email look damaged. Check the product on the portal and tell Claude.</div>' : '') +
         '<div style="color:#8a8;font-weight:400;margin-top:2px;">Changes made after sending are not sent. Johan adds the commission line on the products admin page.</div></div>';
   } else if (p && p.state === 'sending') {
     h = '<div style="' + box + 'background:rgba(255,170,0,0.10);color:#ffb74d;font-weight:700;">Sending to the portal\u2026</div>';
@@ -3025,14 +3055,16 @@ function adUsed(st) { return st.photos.filter(function (p) { return p.use; }); }
 function adBuildCollage(i) {
   var st = _adS[i]; if (!st || !st.media) return;
   var used = adUsed(st); if (!used.length) { adRenderMedia(i); return; }
+  var seq = (st.collageSeq = (st.collageSeq || 0) + 1); st.collageReady = false;   // the poster is only 'ready' when this build is the newest
   Promise.all([adLogo(), adFontsReady()]).then(function (r) {
     var o = { photos: used.map(function (p) { return p.img; }), logo: r[0], size: 1080, title: st.media.title, category: st.media.category, price: 'R' + adFmt(st.final),
       vat: adVat(adBuildText(st)), kms: adKmsLabel(st.media), province: String(st.media.province || '').toUpperCase(), phones: IVA_PHONES };
     if (st.oldLayout) o.kms = adFmtKms(st.media.kms);
     var c = st.oldLayout ? IvaGif.collage(o) : IvaGif.collage2(o);
     c.toBlob(function (b) {
+      if (seq !== st.collageSeq) return;   // a newer build replaced this one
       if (st.collageUrl) URL.revokeObjectURL(st.collageUrl);
-      st.collageBlob = b; st.collageUrl = URL.createObjectURL(b);
+      st.collageBlob = b; st.collageUrl = URL.createObjectURL(b); st.collagePrice = st.final; st.collageReady = true;
       if (st.gifUrl) URL.revokeObjectURL(st.gifUrl); st.gifBlob = null; st.gifUrl = '';
       adRenderMedia(i);
     }, 'image/jpeg', 0.9);
