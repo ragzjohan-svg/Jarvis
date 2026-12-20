@@ -3917,6 +3917,8 @@ function copyDiagnostics() {
         <div style="font-size:0.74rem;color:#94a3b8;margin-bottom:8px;">New ads go on the site by themselves when the price is confirmed. Old ads are checked here: tick the ones that go live. The price must be the final IVA price.</div>
         <button id="webCheckBtn" onclick="webBackfillLoad()" style="background:#d4af37;border:none;color:#1a1400;border-radius:8px;padding:9px 16px;font-size:0.8rem;font-weight:800;letter-spacing:1px;cursor:pointer;">CHECK OLD ADS</button>
         <div id="webBackfill" style="margin-top:10px;"></div>
+        <div style="margin-top:14px;font-size:0.74rem;color:#94a3b8;">Photos added to an item after it went on the site, or after the limit was raised, are picked up here.</div>
+        <button id="webPhotoBtn" onclick="webRefreshPhotos(0,0)" style="margin-top:6px;background:none;border:1px solid #d4af37;color:#d4af37;border-radius:8px;padding:8px 14px;font-size:0.76rem;font-weight:700;cursor:pointer;">REFRESH PHOTOS</button>
       </div>
     </div>
   </div>
@@ -5462,6 +5464,16 @@ function webSet(i, status) {
     if (r && r.ok) { webMsg('Done. The site updates within about 5 minutes.'); loadWebsite(); }
     else webMsg((r && r.error) || 'Could not change it.', true);
   }).catch(function () { webMsg('No answer from the server. Try again.', true); });
+}
+function webRefreshPhotos(offset, changed) {
+  var b = document.getElementById('webPhotoBtn'); if (b) b.disabled = true;
+  webMsg('Refreshing photos\u2026 ' + offset + ' items done');
+  callBackend('websiteRefreshPhotos&offset=' + offset).then(function (r) {
+    if (!r || !r.ok) { webMsg((r && r.error) || 'Failed.', true); if (b) b.disabled = false; return; }
+    changed += r.changed || 0;
+    if (r.next >= 0) { webRefreshPhotos(r.next, changed); return; }
+    webMsg('Done. ' + changed + ' item(s) got new photos. The site updates within about 5 minutes.'); if (b) b.disabled = false; loadWebsite();
+  }).catch(function () { webMsg('No answer from the server. Try again.', true); if (b) b.disabled = false; });
 }
 function webBackfillLoad() {
   var box = document.getElementById('webBackfill'), b = document.getElementById('webCheckBtn');
