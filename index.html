@@ -3813,7 +3813,7 @@ function copyDiagnostics() {
 <div id="calMoveOverlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.88);z-index:10002;align-items:center;justify-content:center;padding:16px;">
   <div style="background:#0d1120;border:1px solid rgba(0,212,255,0.45);border-radius:16px;width:95%;max-width:480px;max-height:88vh;display:flex;flex-direction:column;box-shadow:0 0 50px rgba(0,212,255,0.08);">
     <div style="padding:16px 18px 10px;border-bottom:1px solid rgba(0,212,255,0.2);">
-      <div style="font-family:'Orbitron',sans-serif;font-size:0.8rem;color:#00d4ff;letter-spacing:3px;">🗓️ CHANGE CALENDAR?</div>
+      <div id="cmTitle" style="font-family:'Orbitron',sans-serif;font-size:0.8rem;color:#00d4ff;letter-spacing:3px;">🗓️ CHANGE CALENDAR?</div>
       <div style="font-size:0.72rem;color:#94a3b8;margin-top:4px;">Say "yes" to do it, "cancel", or tell me what to change.</div>
     </div>
     <div style="padding:14px 18px;overflow-y:auto;">
@@ -5196,10 +5196,14 @@ function showCalMove(d) {
   if (!d || !d.ok) { respond((d && d.error) ? d.error : 'I could not work that out. Nothing was changed.', ''); return; }
   if (!d.count) { document.getElementById('calMoveOverlay').style.display = 'none'; _calMove = null; respond(d.message || 'I found nothing to change.', ''); return; }
   _calMove = d; _calMoveBusy = false;
+  var isDel = d.action === 'delete';
+  document.getElementById('cmTitle').textContent = isDel ? '\uD83D\uDDD1\uFE0F DELETE FROM CALENDAR?' : '\uD83D\uDDD3\uFE0F CHANGE CALENDAR?';
+  document.getElementById('cmTitle').style.color = isDel ? '#ff6666' : '#00d4ff';
+  document.getElementById('cmGo').textContent = isDel ? 'DELETE' : 'DO IT';
   document.getElementById('cmSummary').textContent = d.summary;
   document.getElementById('cmList').innerHTML = d.items.map(function(x) {
     return '<div style="padding:5px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><span style="color:#fff;font-weight:600;">' + escHtml(x.title) + '</span><br>' +
-           '<span style="color:#94a3b8;">' + escHtml(x.from) + '</span> <span style="color:#00d4ff;">\u2192 ' + escHtml(x.to) + '</span></div>';
+           '<span style="color:#94a3b8;">' + escHtml(x.from) + '</span> <span style="color:' + (x.to === 'DELETE' ? '#ff6666' : '#00d4ff') + ';">' + (x.to === 'DELETE' ? '\u2715 will be deleted' : '\u2192 ' + escHtml(x.to)) + '</span></div>';
   }).join('');
   document.getElementById('cmSkipped').innerHTML = d.skipped && d.skipped.length
     ? '\u26A0 Left alone: ' + d.skipped.map(function(x) { return escHtml(x.title) + ' (' + escHtml(x.why) + ')'; }).join('; ') : '';
@@ -5207,7 +5211,7 @@ function showCalMove(d) {
   document.getElementById('cmGo').disabled = false;
   document.getElementById('calMoveOverlay').style.display = 'flex';
   setOrbState('idle');
-  speak(d.summary + '. ' + (d.skipped && d.skipped.length ? d.skipped.length + ' left alone. ' : '') + 'Shall I do it?');
+  speak(d.summary + '. ' + (d.skipped && d.skipped.length ? d.skipped.length + ' left alone. ' : '') + (isDel ? 'Shall I delete them?' : 'Shall I do it?'));
 }
 
 function calMoveApply() {
@@ -5219,7 +5223,7 @@ function calMoveApply() {
     if (r && r.ok) {
       document.getElementById('calMoveOverlay').style.display = 'none';
       _calMove = null; _calMoveBusy = false;
-      var msg = 'Done. ' + r.done + ' of ' + r.total + ' changed.' + (r.left && r.left.length ? ' Not changed: ' + r.left.join('; ') + '.' : '');
+      var msg = 'Done. ' + r.done + ' of ' + r.total + (r.action === 'delete' ? ' deleted.' : ' changed.') + (r.left && r.left.length ? ' Not changed: ' + r.left.join('; ') + '.' : '');
       respond(msg, '');
       if (document.getElementById('calPanelOverlay').style.display === 'flex') loadCalendar();
     } else {
@@ -5253,7 +5257,7 @@ function calMoveRevise(text) {
 function handleCalMoveVoice(text) {
   if (!_calMove || document.getElementById('calMoveOverlay').style.display === 'none') return false;
   var t = text.trim();
-  if (/^(yes|yeah|yep|yes please|do it|go ahead|confirm|approved?|okay|ok|okay do it|ok do it|move it|change it)\W*$/i.test(t)) { calMoveApply(); return true; }
+  if (/^(yes|yeah|yep|yes please|do it|go ahead|confirm|approved?|okay|ok|okay do it|ok do it|move it|change it|delete (it|them)|yes delete( them| it)?)\W*$/i.test(t)) { calMoveApply(); return true; }
   if (/^(no|nope|cancel|stop|discard|never ?mind|forget it|don'?t|do not)\W*$/i.test(t)) { calMoveCancel(); return true; }
   calMoveRevise(t);
   return true;
@@ -5268,7 +5272,7 @@ function handleCalendarVoice(text) {
   var calWord = /\b(calendar|diary|schedule|appointments?|meetings?)\b/;
 
   // move / rename: "move today's calendar events to tomorrow", "reschedule the Hino viewing to Friday at 10"
-  var moveVerb = /\b(move|moves|reschedule|re-schedule|postpone|push|shift|bump|rename)\b/.test(t);
+  var moveVerb = /\b(move|moves|reschedule|re-schedule|postpone|push|shift|bump|rename|delete|remove|clear|wipe|empty|cancel)\b/.test(t);
   var calWord2 = /\b(calendar|diary|schedule|appointments?|meetings?|events?|viewings?)\b/.test(t);
   if (moveVerb && calWord2 && !/\b(what|show|read|do i have|have i got)\b/.test(t)) { startCalendarMove(text); return true; }
 
