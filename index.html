@@ -589,6 +589,7 @@ const COMMANDS = [
   { icon:'🗓️', text:'CALENDAR',   sub:'Schedule',         cmd:'__CALENDAR__' },
   { icon:'📞', text:'SELLERS',    sub:'Stock owners',     cmd:'__SELLERS__' },
   { icon:'🧠', text:'MEMORY', sub:'What I know', cmd:'__MEMORY__' },
+  { icon:'🌍', text:'WEBSITE', sub:'Live stock', cmd:'__WEBSITE__' },
 ];
 
 function makeOrbBtn(cmd) {
@@ -605,6 +606,7 @@ function makeOrbBtn(cmd) {
                       cmd.cmd === '__EMAIL__'        ? openEmailPanel('jarvis') :
                       cmd.cmd === '__CALENDAR__'     ? openCalendarPanel() :
                       cmd.cmd === '__MEMORY__' ? openMemoryPanel() :
+                      cmd.cmd === '__WEBSITE__' ? openWebsitePanel() :
                       cmd.cmd === '__SELLERS__'      ? openSellersPanel() :
                       cmd.cmd === '__STOCK_REVIEW__' ? openStockReviewPanel() :
                       handleCommand(cmd.cmd);
@@ -2825,7 +2827,7 @@ function openAdsPanel() {
     _adS = {};
     var html = '';
     data.ads.forEach(function (a, i) {
-      _adS[i] = { ad: a, itemId: a.itemId || '', final: adStoreGet(a.itemId || ''), portal: adPortalFromServer(a.portalSent), social: adSocialFromServer(a), media: null, photos: [], collageBlob: null, collageUrl: '', gifBlob: null, gifUrl: '', gifBusy: false, loading: false };
+      _adS[i] = { ad: a, itemId: a.itemId || '', final: adStoreGet(a.itemId || ''), portal: adPortalFromServer(a.portalSent), social: adSocialFromServer(a), website: adWebsiteFromServer(a), media: null, photos: [], collageBlob: null, collageUrl: '', gifBlob: null, gifUrl: '', gifBusy: false, loading: false };
       html += adCardHtml(i, a);
     });
     html += '<div style="text-align:center;margin-top:8px;"><button onclick="clearAllAds()" style="font-family:\'Orbitron\',sans-serif;font-size:11px;letter-spacing:2px;padding:10px 28px;background:rgba(231,76,60,0.12);border:1px solid #e74c3c88;color:#e74c3c;border-radius:6px;cursor:pointer;">🗑 CLEAR ALL ADS</button></div>';
@@ -2970,7 +2972,7 @@ function adSendToPortal(i) {
     }).then(function (r) { return r.json(); }).then(function (res) {
       if (done) return; done = true; clearTimeout(timer);
       if (res && res.authRequired) { jarvisAuthExpired(); st.portal = { state: 'failed', text: 'Your session expired. Enter your PIN, then press SEND TO PORTAL.' }; }
-      else if (res && res.ok) { st.portal = { state: 'sent', text: res.sent || '', poster: !!res.poster, warn: !!res.emojiBroken }; if (res.social) st.social = res.social; }
+      else if (res && res.ok) { st.portal = { state: 'sent', text: res.sent || '', poster: !!res.poster, warn: !!res.emojiBroken }; if (res.social) st.social = res.social; if (res.website) st.website = { status: res.website.status, text: res.website.text, shown: 'Live' }; }
       else st.portal = { state: 'failed', text: (res && res.error) || 'Not sent.' };
       adPortalRender(i);
     });
@@ -3021,6 +3023,57 @@ function adSocialRetry(i) {
     st.social = { configured: true, fb: { status: 'failed', text: (e && e.message) || 'Could not reach the server.' }, ig: { status: 'none', text: '' } }; adPortalRender(i);
   });
 }
+// ── website: the ad is also put on the IVA website when the price is confirmed (once only; a retry and a remove button) ──
+function adWebsiteFromServer(a) {
+  var c = String(a.webPosted || '').trim();
+  return { status: c ? 'already' : 'none', text: c, shown: String(a.webStatus || (c ? 'Live' : '')) };
+}
+function adWebsiteHtml(i) {
+  var st = _adS[i], w = st && st.website;
+  if (!w || !st.final) return '';
+  var box = 'padding:8px 14px;border-bottom:1px solid #ffffff22;font-size:0.76rem;';
+  var h;
+  if (w.status === 'ok' || w.status === 'already') {
+    if (w.shown === 'Hidden') {
+      h = '<div style="color:#ffb74d;font-weight:700;">Website: taken off the site ' + adBtn('PUT BACK ON WEBSITE', 'adWebsiteSet(' + i + ',\'Live\')', 'plain') + '</div>';
+    } else {
+      h = '<div style="color:#00e676;font-weight:700;">\u2713 Website ' + adEsc(w.text) + ' ' + adBtn('REMOVE FROM WEBSITE', 'adWebsiteSet(' + i + ',\'Hidden\')', 'plain') + '</div>';
+    }
+  } else if (w.status === 'working') {
+    h = '<div style="color:#ffb74d;font-weight:700;">Website: putting it on\u2026</div>';
+  } else if (w.status === 'failed') {
+    h = '<div style="color:#ff8a80;"><b>\u26A0 Website: NOT published.</b> ' + adEsc(w.text) + '<div style="margin-top:6px;">' + adBtn('PUT ON WEBSITE', 'adWebsiteRetry(' + i + ')', 'go') + '</div></div>';
+  } else {
+    h = '<div style="color:#9aa;">Website: not on the site yet. ' + adBtn('PUT ON WEBSITE', 'adWebsiteRetry(' + i + ')', 'go') + '</div>';
+  }
+  return '<div style="' + box + 'background:rgba(212,175,55,0.07);">' + h + '</div>';
+}
+function adWebsiteRetry(i) {
+  var st = _adS[i]; if (!st || !st.final || !st.itemId) return;
+  if (!confirm('Put this ad on the IVA website now?\n\nThe final price and the photos go on the site. The seller details and the owner price never do.')) return;
+  var text = adBuildText(st);
+  st.website = { status: 'working', text: '', shown: '' }; adPortalRender(i);
+  var who = (typeof jarvisUserName !== 'undefined' && (jarvisUserName === 'Johan' || jarvisUserName === 'Luanne')) ? jarvisUserName : '';
+  fetch(JARVIS_BACKEND, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'publishWebsite', itemId: st.itemId, price: st.final, text: text, user: who, token: jarvisToken }) })
+  .then(function (r) { return r.json(); }).then(function (res) {
+    if (res && res.authRequired) { jarvisAuthExpired(); st.website = { status: 'failed', text: 'Your session expired. Enter your PIN and try again.', shown: '' }; }
+    else if (res && res.ok && res.website) st.website = { status: res.website.status, text: res.website.text, shown: 'Live' };
+    else st.website = { status: 'failed', text: (res && res.error) || 'Not published.', shown: '' };
+    adPortalRender(i);
+  }).catch(function (e) {
+    st.website = { status: 'failed', text: (e && e.message) || 'Could not reach the server.', shown: '' }; adPortalRender(i);
+  });
+}
+function adWebsiteSet(i, status) {
+  var st = _adS[i]; if (!st || !st.itemId) return;
+  if (!confirm(status === 'Hidden' ? 'Take this item off the IVA website?' : 'Put this item back on the IVA website?')) return;
+  callBackend('websiteSetStatus&itemId=' + encodeURIComponent(st.itemId) + '&status=' + status).then(function (r) {
+    if (r && r.ok) { st.website.shown = r.status; }
+    else alert((r && r.error) || 'Could not change it.');
+    adPortalRender(i);
+  }).catch(function () { alert('No answer from the server. Try again.'); });
+}
 function adPortalManual(i) {
   if (!confirm('Send this ad and its photos to the portal now?\n\nIt is sent once only. Changes made afterwards are not sent.')) return;
   var st = _adS[i]; if (st && st.portal && st.portal.state === 'failed') st.portal = null;
@@ -3045,7 +3098,7 @@ function adPortalRender(i) {
   } else if (st.final) {
     h = '<div style="' + box + 'color:#9aa;">Not sent to the portal yet. ' + adBtn('SEND TO PORTAL', 'adPortalManual(' + i + ')', 'plain') + '</div>';
   }
-  el.innerHTML = h + adSocialHtml(i);
+  el.innerHTML = h + adSocialHtml(i) + adWebsiteHtml(i);
 }
 function adChangePrice(i) {
   var st = _adS[i]; if (!st) return;
@@ -3841,6 +3894,31 @@ function copyDiagnostics() {
       <input id="memoryFilter" type="text" placeholder="Search the notes…" oninput="renderMemory()" style="width:100%;box-sizing:border-box;margin-top:4px;background:#0d0d1a;border:1px solid #ffffff22;border-radius:8px;padding:8px 12px;color:#fff;font-size:0.85rem;outline:none;">
     </div>
     <div id="memoryContent" style="overflow-y:auto;padding:12px 16px 16px;flex:1;min-height:0;"></div>
+  </div>
+</div>
+
+<!-- ── WEBSITE PANEL ── -->
+<div id="websitePanelOverlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.88);z-index:9999;align-items:center;justify-content:center;padding:16px;">
+  <div style="background:#0d1120;border:1px solid rgba(212,175,55,0.45);border-radius:16px;width:95%;max-width:680px;max-height:92vh;display:flex;flex-direction:column;box-shadow:0 0 50px rgba(212,175,55,0.08);">
+    <div style="padding:16px 18px 12px;border-bottom:1px solid rgba(212,175,55,0.2);flex-shrink:0;">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <div>
+          <div style="font-family:'Orbitron',sans-serif;font-size:0.85rem;color:#d4af37;letter-spacing:3px;">🌍 WEBSITE</div>
+          <div id="webCountLabel" style="font-size:0.72rem;color:#64748b;margin-top:3px;">What is on the IVA website</div>
+        </div>
+        <button onclick="closeWebsitePanel()" style="background:none;border:none;color:#aaa;font-size:1.4rem;cursor:pointer;line-height:1;">✕</button>
+      </div>
+      <div id="webMsg" style="min-height:18px;margin-top:8px;font-size:0.78rem;color:#94a3b8;"></div>
+    </div>
+    <div style="overflow-y:auto;padding:12px 16px 16px;flex:1;min-height:0;">
+      <div id="webList"></div>
+      <div style="margin-top:16px;padding-top:12px;border-top:1px solid #ffffff22;">
+        <div style="font-family:'Orbitron',sans-serif;font-size:0.72rem;color:#d4af37;letter-spacing:2px;margin-bottom:6px;">ADS MADE BEFORE THE WEBSITE</div>
+        <div style="font-size:0.74rem;color:#94a3b8;margin-bottom:8px;">New ads go on the site by themselves when the price is confirmed. Old ads are checked here: tick the ones that go live. The price must be the final IVA price.</div>
+        <button id="webCheckBtn" onclick="webBackfillLoad()" style="background:#d4af37;border:none;color:#1a1400;border-radius:8px;padding:9px 16px;font-size:0.8rem;font-weight:800;letter-spacing:1px;cursor:pointer;">CHECK OLD ADS</button>
+        <div id="webBackfill" style="margin-top:10px;"></div>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -5336,6 +5414,108 @@ function renderSellers() {
 
 // ── Memory panel (notes Johan and Luanne have taught Jarvis) ──
 var _memoryNotes = [], _memoryMax = 500, _memoryBusy = false;
+
+// ── WEBSITE PANEL ──
+var _webItems = [], _webOld = [];
+function openWebsitePanel() {
+  document.getElementById('websitePanelOverlay').style.display = 'flex';
+  document.getElementById('webMsg').textContent = '';
+  document.getElementById('webBackfill').innerHTML = '';
+  loadWebsite();
+}
+function closeWebsitePanel() { document.getElementById('websitePanelOverlay').style.display = 'none'; }
+function webMsg(t, bad) { var m = document.getElementById('webMsg'); m.style.color = bad ? '#ff8a80' : '#94a3b8'; m.textContent = t || ''; }
+function loadWebsite() {
+  var box = document.getElementById('webList');
+  box.innerHTML = '<div style="color:#64748b;text-align:center;padding:20px;">Loading…</div>';
+  return callBackend('getWebsiteAdmin').then(function (r) {
+    if (!r || !r.ok) { box.innerHTML = '<div style="color:#ff6666;padding:16px;text-align:center;">Could not load: ' + escHtml((r && r.error) || 'no answer') + '</div>'; return; }
+    _webItems = r.items || [];
+    var c = r.counts || {};
+    document.getElementById('webCountLabel').textContent = (c.live || 0) + ' live \u00B7 ' + (c.sold || 0) + ' sold \u00B7 ' + (c.hidden || 0) + ' taken off';
+    renderWebsite(r.setUp);
+  }).catch(function () { box.innerHTML = '<div style="color:#ff6666;padding:16px;text-align:center;">No answer from the server. Try again.</div>'; });
+}
+function renderWebsite(setUp) {
+  var box = document.getElementById('webList');
+  if (!_webItems.length) {
+    box.innerHTML = '<div style="color:#64748b;text-align:center;padding:20px;font-size:0.86rem;">' + (setUp === false ? 'Nothing is on the website yet. The list starts with the first confirmed price, or with the old ads below.' : 'The list is empty.') + '</div>';
+    return;
+  }
+  var chip = { live: ['LIVE', '#00e676'], sold: ['SOLD', '#ffb74d'], hidden: ['OFF', '#94a3b8'], missing: ['NOT IN STOCK', '#ff8a80'] };
+  box.innerHTML = _webItems.map(function (x, i) {
+    var c = chip[x.shown] || ['?', '#94a3b8'];
+    var btn = x.shown === 'hidden'
+      ? '<button onclick="webSet(' + i + ',\'Live\')" style="background:none;border:1px solid #d4af37;color:#d4af37;border-radius:6px;padding:4px 10px;font-size:0.7rem;cursor:pointer;">PUT BACK</button>'
+      : '<button onclick="webSet(' + i + ',\'Hidden\')" style="background:none;border:1px solid #ff8a8099;color:#ff8a80;border-radius:6px;padding:4px 10px;font-size:0.7rem;cursor:pointer;">REMOVE</button>';
+    return '<div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid #ffffff14;">' +
+      '<div style="flex:1;min-width:0;"><div style="color:#fff;font-size:0.84rem;font-weight:700;">' + escHtml(x.title) + '</div>' +
+      '<div style="color:#64748b;font-size:0.7rem;">' + escHtml(x.itemId) + (x.province ? ' \u00B7 ' + escHtml(x.province) : '') + (x.price && x.shown !== 'sold' ? ' \u00B7 R ' + Number(x.price).toLocaleString('en-ZA') : '') + ' \u00B7 ' + x.photos + ' photos</div></div>' +
+      '<span style="color:' + c[1] + ';font-size:0.7rem;font-weight:800;letter-spacing:1px;">' + c[0] + '</span>' + btn + '</div>';
+  }).join('');
+}
+function webSet(i, status) {
+  var x = _webItems[i]; if (!x) return;
+  if (!confirm(status === 'Hidden' ? 'Take "' + x.title + '" off the website?' : 'Put "' + x.title + '" back on the website?')) return;
+  webMsg('Working…');
+  callBackend('websiteSetStatus&itemId=' + encodeURIComponent(x.itemId) + '&status=' + status).then(function (r) {
+    if (r && r.ok) { webMsg('Done. The site updates within about 5 minutes.'); loadWebsite(); }
+    else webMsg((r && r.error) || 'Could not change it.', true);
+  }).catch(function () { webMsg('No answer from the server. Try again.', true); });
+}
+function webBackfillLoad() {
+  var box = document.getElementById('webBackfill'), b = document.getElementById('webCheckBtn');
+  box.innerHTML = '<div style="color:#64748b;padding:8px;">Checking the stock and the portal mails\u2026 this can take half a minute.</div>';
+  b.disabled = true;
+  callBackend('websiteBackfillPreview').then(function (r) {
+    b.disabled = false;
+    if (!r || !r.ok) { box.innerHTML = '<div style="color:#ff6666;padding:8px;">Could not check: ' + escHtml((r && r.error) || 'no answer') + '</div>'; return; }
+    _webOld = r.items || [];
+    if (!_webOld.length) { box.innerHTML = '<div style="color:#00e676;padding:8px;">Nothing is waiting: every unsold item is already on the list.</div>'; return; }
+    box.innerHTML = '<div style="color:#94a3b8;font-size:0.74rem;margin-bottom:6px;">' + _webOld.length + ' item(s) not on the website. Nothing changes until you press the button.</div>' +
+      _webOld.map(function (x, i) {
+        var known = !!x.foundPrice;
+        return '<div style="display:flex;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid #ffffff14;">' +
+          '<input type="checkbox" id="webOldCk' + i + '"' + (known && x.hasPhotos ? ' checked' : '') + (x.hasPhotos ? '' : ' disabled') + ' style="width:18px;height:18px;">' +
+          '<div style="flex:1;min-width:0;"><div style="color:#fff;font-size:0.82rem;font-weight:700;">' + escHtml(x.title) + '</div>' +
+          '<div style="color:#64748b;font-size:0.68rem;">' + escHtml(x.itemId) + ' \u00B7 ' + escHtml(x.status) + (x.province ? ' \u00B7 ' + escHtml(x.province) : '') +
+          (known ? ' \u00B7 <span style="color:#00e676;">price found in the portal mail</span>' : ' \u00B7 <span style="color:#ffb74d;">no confirmed price found: type the final price</span>') +
+          (x.hasPhotos ? '' : ' \u00B7 <span style="color:#ff8a80;">no photos</span>') + '</div></div>' +
+          '<span style="color:#94a3b8;font-size:0.72rem;">R</span><input id="webOldPr' + i + '" type="text" inputmode="numeric" value="' + escHtml(x.foundPrice) + '" placeholder="final price" style="width:96px;background:#0d0d1a;border:1px solid #d4af3755;border-radius:6px;padding:6px 8px;color:#fff;font-size:0.8rem;"></div>';
+      }).join('') +
+      '<button id="webApplyBtn" onclick="webBackfillApply()" style="margin-top:10px;background:#00e676;border:none;color:#04210f;border-radius:8px;padding:10px 18px;font-size:0.8rem;font-weight:800;letter-spacing:1px;cursor:pointer;">PUT TICKED ON WEBSITE</button>';
+  }).catch(function () { b.disabled = false; box.innerHTML = '<div style="color:#ff6666;padding:8px;">No answer from the server. Try again.</div>'; });
+}
+function webBackfillApply() {
+  var list = [];
+  _webOld.forEach(function (x, i) {
+    var ck = document.getElementById('webOldCk' + i), pr = document.getElementById('webOldPr' + i);
+    if (ck && ck.checked) list.push({ itemId: x.itemId, price: String(pr ? pr.value : '').replace(/\D/g, '') });
+  });
+  if (!list.length) { webMsg('Nothing is ticked.', true); return; }
+  var noPrice = list.filter(function (x) { return x.price.length < 4; });
+  if (noPrice.length) { webMsg('Type a final price for every ticked item (' + noPrice.length + ' missing).', true); return; }
+  if (!confirm('Put ' + list.length + ' item(s) on the IVA website with the prices shown?\n\nCheck that every price is the final IVA price, not the owner\'s price.')) return;
+  var who = (typeof jarvisUserName !== 'undefined' && (jarvisUserName === 'Johan' || jarvisUserName === 'Luanne')) ? jarvisUserName : '';
+  var btn = document.getElementById('webApplyBtn'); if (btn) btn.disabled = true;
+  var done = 0, failed = [];
+  (function next() {
+    if (!list.length) {
+      webMsg(done + ' put on the website' + (failed.length ? ', ' + failed.length + ' failed: ' + failed.slice(0, 3).join('; ') : '') + '.', failed.length > 0);
+      loadWebsite(); webBackfillLoad(); return;
+    }
+    var batch = list.splice(0, 5);
+    webMsg('Putting on the website\u2026 ' + done + ' done, ' + (list.length + batch.length) + ' to go');
+    fetch(JARVIS_BACKEND, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'websiteBackfillApply', items: batch, user: who, token: jarvisToken }) })
+    .then(function (r) { return r.json(); }).then(function (res) {
+      if (res && res.authRequired) { jarvisAuthExpired(); webMsg('Your session expired. Enter your PIN and try again.', true); return; }
+      if (!res || !res.ok) { webMsg((res && res.error) || 'Failed.', true); if (btn) btn.disabled = false; return; }
+      res.results.forEach(function (x) { if (x.ok) done++; else failed.push(x.itemId + ': ' + x.error); });
+      next();
+    }).catch(function () { webMsg('No answer from the server. ' + done + ' were put on; check the list and try again.', true); if (btn) btn.disabled = false; });
+  })();
+}
 
 function openMemoryPanel() {
   document.getElementById('memoryPanelOverlay').style.display = 'flex';
