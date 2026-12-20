@@ -2825,7 +2825,7 @@ function openAdsPanel() {
     _adS = {};
     var html = '';
     data.ads.forEach(function (a, i) {
-      _adS[i] = { ad: a, itemId: a.itemId || '', final: adStoreGet(a.itemId || ''), portal: adPortalFromServer(a.portalSent), media: null, photos: [], collageBlob: null, collageUrl: '', gifBlob: null, gifUrl: '', gifBusy: false, loading: false };
+      _adS[i] = { ad: a, itemId: a.itemId || '', final: adStoreGet(a.itemId || ''), portal: adPortalFromServer(a.portalSent), social: adSocialFromServer(a), media: null, photos: [], collageBlob: null, collageUrl: '', gifBlob: null, gifUrl: '', gifBusy: false, loading: false };
       html += adCardHtml(i, a);
     });
     html += '<div style="text-align:center;margin-top:8px;"><button onclick="clearAllAds()" style="font-family:\'Orbitron\',sans-serif;font-size:11px;letter-spacing:2px;padding:10px 28px;background:rgba(231,76,60,0.12);border:1px solid #e74c3c88;color:#e74c3c;border-radius:6px;cursor:pointer;">🗑 CLEAR ALL ADS</button></div>';
@@ -2910,7 +2910,7 @@ function adConfirmPrice(i) {
   if (v.length < 4) { alert('Type the final price in rand, for example 565000'); return; }
   if (v === adOwnerPrice(st.ad.ad) && !confirm('This is the same as the owner\'s price (no commission added). Use it anyway?')) return;
   var goesOut = !(st.portal && (st.portal.state === 'sent' || st.portal.state === 'stuck'));
-  if (goesOut && !confirm('Confirm the final price R' + adFmt(v) + '?\n\nThe ad and its photos go to the portal straight away, once only. Changes made afterwards are not sent.')) return;
+  if (goesOut && !confirm('Confirm the final price R' + adFmt(v) + '?\n\nThe ad goes to the portal (and to the IVA Facebook Page and Instagram if they are set up) straight away, once only. Changes made afterwards are not sent.')) return;
   st.final = v; adStoreSet(st.itemId, v);
   adRefreshCard(i); adStartMedia(i);
   if (goesOut) adSendToPortal(i);
@@ -2970,7 +2970,7 @@ function adSendToPortal(i) {
     }).then(function (r) { return r.json(); }).then(function (res) {
       if (done) return; done = true; clearTimeout(timer);
       if (res && res.authRequired) { jarvisAuthExpired(); st.portal = { state: 'failed', text: 'Your session expired. Enter your PIN, then press SEND TO PORTAL.' }; }
-      else if (res && res.ok) st.portal = { state: 'sent', text: res.sent || '', poster: !!res.poster, warn: !!res.emojiBroken };
+      else if (res && res.ok) { st.portal = { state: 'sent', text: res.sent || '', poster: !!res.poster, warn: !!res.emojiBroken }; if (res.social) st.social = res.social; }
       else st.portal = { state: 'failed', text: (res && res.error) || 'Not sent.' };
       adPortalRender(i);
     });
@@ -2978,6 +2978,47 @@ function adSendToPortal(i) {
     var m = e && e.message ? e.message : '';
     if (/poster/i.test(m)) fail(m + ' Press SEND TO PORTAL to try again (an ad can never go out twice).');
     else fail('Could not reach the server. Press SEND TO PORTAL to try again (an ad can never go out twice).');
+  });
+}
+// ── social posting: Facebook Page + Instagram (the server posts once per platform, the page only shows the result) ──
+function adSocialFromServer(a) {
+  var f = String(a.fbPosted || '').trim(), g = String(a.igPosted || '').trim();
+  if (!a.socialSetUp) return { configured: false };
+  var m = function (c) { return !c ? { status: 'none', text: '' } : /^SENDING/i.test(c) ? { status: 'stuck', text: c } : { status: 'already', text: c }; };
+  return { configured: true, fb: m(f), ig: m(g) };
+}
+function adSocialHtml(i) {
+  var st = _adS[i], s = st && st.social;
+  if (!s || !st.final) return '';
+  var box = 'padding:8px 14px;border-bottom:1px solid #ffffff22;font-size:0.76rem;';
+  if (s.configured === false) return '<div style="' + box + 'color:#789;">Facebook and Instagram posting is not set up yet.</div>';
+  var line = function (name, x) {
+    if (!x || x.status === 'none') return '<div style="color:#9aa;">' + name + ': not posted yet</div>';
+    if (x.status === 'ok' || x.status === 'already') return '<div style="color:#00e676;font-weight:700;">\u2713 ' + name + ' ' + adEsc(x.text) + '</div>';
+    if (x.status === 'stuck') return '<div style="color:#ff8a80;font-weight:700;">\u26A0 ' + name + ': ' + adEsc(x.text) + '</div>';
+    if (x.status === 'failed') return '<div style="color:#ff8a80;"><b>\u26A0 ' + name + ' NOT posted.</b> ' + adEsc(x.text) + '</div>';
+    return '<div style="color:#789;">' + name + ': ' + adEsc(x.text || 'skipped') + '</div>';
+  };
+  var retry = ((s.fb && (s.fb.status === 'failed' || s.fb.status === 'none')) || (s.ig && (s.ig.status === 'failed' || s.ig.status === 'none')))
+    ? '<div style="margin-top:6px;">' + adBtn('POST TO FACEBOOK / INSTAGRAM', 'adSocialRetry(' + i + ')', 'go') + '</div>' : '';
+  return '<div style="' + box + 'background:rgba(0,150,255,0.06);">' + line('Facebook', s.fb) + line('Instagram', s.ig) + retry + '</div>';
+}
+function adSocialRetry(i) {
+  var st = _adS[i]; if (!st || !st.final || !st.itemId) return;
+  if (!confirm('Post this ad to the IVA Facebook Page and Instagram now?\n\nOnly the platforms that do not have it yet are posted.')) return;
+  var text = adBuildText(st);
+  st.social = { configured: true, fb: { status: 'none', text: '' }, ig: { status: 'none', text: 'Posting\u2026' } }; adPortalRender(i);
+  var who = (typeof jarvisUserName !== 'undefined' && (jarvisUserName === 'Johan' || jarvisUserName === 'Luanne')) ? jarvisUserName : '';
+  adWaitForPoster(i, st).then(function () { return adBlobToB64(st.collageBlob); }).then(function (poster) {
+    return fetch(JARVIS_BACKEND, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'postSocial', itemId: st.itemId, price: st.final, text: text, user: who, poster: poster, token: jarvisToken }) }).then(function (r) { return r.json(); });
+  }).then(function (res) {
+    if (res && res.authRequired) { jarvisAuthExpired(); st.social = { configured: true, fb: { status: 'failed', text: 'Your session expired. Enter your PIN and try again.' }, ig: { status: 'none', text: '' } }; }
+    else if (res && res.ok && res.social) st.social = res.social;
+    else st.social = { configured: true, fb: { status: 'failed', text: (res && res.error) || 'Not posted.' }, ig: { status: 'none', text: '' } };
+    adPortalRender(i);
+  }).catch(function (e) {
+    st.social = { configured: true, fb: { status: 'failed', text: (e && e.message) || 'Could not reach the server.' }, ig: { status: 'none', text: '' } }; adPortalRender(i);
   });
 }
 function adPortalManual(i) {
@@ -3004,7 +3045,7 @@ function adPortalRender(i) {
   } else if (st.final) {
     h = '<div style="' + box + 'color:#9aa;">Not sent to the portal yet. ' + adBtn('SEND TO PORTAL', 'adPortalManual(' + i + ')', 'plain') + '</div>';
   }
-  el.innerHTML = h;
+  el.innerHTML = h + adSocialHtml(i);
 }
 function adChangePrice(i) {
   var st = _adS[i]; if (!st) return;
