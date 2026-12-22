@@ -2197,6 +2197,99 @@ function isWebSearchQuery(t) {
   return worldQuestion;
 }
 
+// ── LEAD LIST ANSWERS (no AI): lists come straight from the lead data, so names can never be made up or swapped ──
+function leadStatusKey(l) {
+  var s = String((l && l.status) || 'new').toLowerCase().trim();
+  if (s === 'won' || s === 'closed' || s === 'deal closed' || s === 'won deal') return 'won';
+  if (s === 'lost' || s === 'no deal' || s === 'lost deal') return 'lost';
+  if (s === 'contacted') return 'contacted';
+  return 'new'; // 'new', empty and unknown statuses
+}
+function leadListIntent(t) {
+  if (!/\blead|leed|leen|\bdeals?\b|\bclients?\b/.test(t)) return null;
+  if (/contractor|agent|performance|best|\btop\b|worst|compare|commission|invoice|why|advice|suggest|improve|conversion|percent|\brate\b|ic.?code|iva\d/.test(t)) return null;
+  var status = /\b(won|win|wins|winds|closed)\b/.test(t) ? 'won'
+             : /\b(lost|lose)\b|no deal/.test(t) ? 'lost'
+             : /contacted|in progress/.test(t) ? 'contacted'
+             : /\b(new|fresh)\b/.test(t) ? 'new' : '';
+  var period = /yesterday/.test(t) ? 'yesterday'
+             : /today/.test(t) ? 'today'
+             : /this week/.test(t) ? 'week'
+             : /this month/.test(t) ? 'month' : '';
+  if (!status && !period && !/read me|show|list|which|who|what|how many/.test(t)) return null;
+  return { status: status, period: period };
+}
+function leadWhoSent(l) { return l.icName || resolveIC(l.icCode) || l.icCode || 'unknown contractor'; }
+function answerLeadsDirect(intent, leadsData, now) {
+  now = now || new Date();
+  var leads = (leadsData && leadsData.leads) || [];
+  var dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  var from = 0, to = Infinity, periodTxt = '';
+  if (intent.period === 'today')      { from = dayStart; periodTxt = ' today'; }
+  if (intent.period === 'yesterday')  { from = dayStart - 86400000; to = dayStart; periodTxt = ' yesterday'; }
+  if (intent.period === 'week')       { var dow = (now.getDay() + 6) % 7; from = dayStart - dow * 86400000; periodTxt = ' this week'; }
+  if (intent.period === 'month')      { from = new Date(now.getFullYear(), now.getMonth(), 1).getTime(); periodTxt = ' this month'; }
+  var pick = leads.filter(function(l) {
+    if (intent.status && leadStatusKey(l) !== intent.status) return false;
+    var ms = Number(l.tsMs) || 0;
+    return ms >= from && ms < to;
+  }).sort(function(a, b) { return (Number(b.tsMs) || 0) - (Number(a.tsMs) || 0); });
+  var label = (intent.status ? intent.status + ' ' : '') + 'lead' + (pick.length === 1 ? '' : 's') + periodTxt;
+  var hh = now.toTimeString().substring(0, 5);
+  var stale = (window._jarvisStale && window._jarvisStale.leads)
+    ? ' Note: the live refresh failed, so this list is about ' + window._jarvisStale.leads + ' minutes old.' : '';
+  if (!pick.length) {
+    var none = 'No ' + (intent.status ? intent.status + ' ' : '') + 'leads' + periodTxt + '. I checked the live lead sheet at ' + hh + ' (' + leads.length + ' leads in total).' + stale;
+    return { display: none, spoken: none };
+  }
+  var MAX = 40;
+  var lines = pick.slice(0, MAX).map(function(l, i) {
+    var st = leadStatusKey(l);
+    var extra = (!intent.status && st) ? ' [' + st + ']' : '';
+    return (i + 1) + '. ' + (l.clientName || 'no client name') + ' — sent in by ' + leadWhoSent(l) + ' — ' + (l.timestamp || 'no date') + extra;
+  });
+  var display = pick.length + ' ' + label + ', newest first (live sheet, checked ' + hh + '):\n' + lines.join('\n') +
+    (pick.length > MAX ? '\n…and ' + (pick.length - MAX) + ' more.' : '') + stale;
+  var spoken = 'You have ' + pick.length + ' ' + label + '. ' +
+    pick.slice(0, 3).map(function(l) { return (l.clientName || 'a client') + ', sent in by ' + leadWhoSent(l); }).join('. ') + '.' +
+    (pick.length > 3 ? ' The full list is on the screen.' : '') + stale;
+  return { display: display, spoken: spoken };
+}
+function respondList(res, userSaid) {
+  document.getElementById('responseBody').textContent = res.display;
+  if (userSaid) conversationHistory.push({role:'user', text:userSaid});
+  conversationHistory.push({role:'jarvis', text:res.display});
+  if (conversationHistory.length > 20) conversationHistory.splice(0, 2);
+  addHistory(userSaid || document.getElementById('transcript').textContent, res.display);
+  setOrbState('idle');
+  speak(res.spoken);
+}
+// self-test used by DIAG: made-up leads in, exact lists out
+function leadAnswersSelfTest() {
+  var now = new Date(2026, 11, 22, 18, 0, 0);
+  var ms = function(d, h) { return new Date(2026, 11, d, h || 9, 0, 0).getTime(); };
+  var data = { leads: [
+    { clientName:'Client A', icName:'Contractor One', icCode:'IVA1', status:'Won',       tsMs: ms(22,10), timestamp:'22 Dec 2026 10:00' },
+    { clientName:'Client B', icName:'Contractor Two', icCode:'IVA2', status:'New',       tsMs: ms(22,12), timestamp:'22 Dec 2026 12:00' },
+    { clientName:'Client C', icName:'Contractor One', icCode:'IVA1', status:'Won',       tsMs: ms(15),    timestamp:'15 Dec 2026 09:00' },
+    { clientName:'Client D', icName:'Contractor Three', icCode:'IVA3', status:'Lost',    tsMs: ms(21),    timestamp:'21 Dec 2026 09:00' },
+    { clientName:'Client E', icName:'Contractor Two', icCode:'IVA2', status:'Contacted', tsMs: ms(1),     timestamp:'01 Dec 2026 09:00' }
+  ]};
+  var bad = [];
+  var tN = leadListIntent('read me today leads');
+  var r1 = answerLeadsDirect(tN, data, now).display;
+  if (!(/Client A/.test(r1) && /Client B/.test(r1)) || /Client C|Client D|Client E/.test(r1)) bad.push('today');
+  var r2 = answerLeadsDirect(leadListIntent('read me won leads'), data, now).display;
+  if (!/2 won leads/.test(r2) || /Client B|Client D|Client E/.test(r2)) bad.push('won');
+  if (!/Client A — sent in by Contractor One/.test(r2) || /Client A — sent in by Contractor Two/.test(r2)) bad.push('names');
+  var r3 = answerLeadsDirect(leadListIntent('read me lost leads this week'), data, now).display;
+  if (!/Client D/.test(r3)) bad.push('lost week');
+  var r4 = answerLeadsDirect({status:'new', period:'yesterday'}, data, now).display;
+  if (!/^No new leads yesterday/.test(r4)) bad.push('empty');
+  if (leadListIntent('which contractor is best') !== null) bad.push('intent');
+  return bad;
+}
+
 function handleCommand(text){
   const t = text.toLowerCase().trim();
 
@@ -2279,7 +2372,9 @@ function handleCommand(text){
   }
 
   // Decide what data we need
-  var needsLeads       = /lead|leed|leen|leeds|client|deal|today|this week|new lead|read me/.test(t);
+  var leadIntent       = leadListIntent(t);
+  if (leadIntent) jarvisCacheAt.leads = 0; // lead lists always read the live sheet
+  var needsLeads       = /lead|leed|leen|leeds|client|deal|today|this week|new lead|read me/.test(t) || !!leadIntent;
   var needsContractors = /contractor|agent|ic.?code|iva\d|who submitted|performance|how many/.test(t);
   var needsFinancials  = /financial|finance|money|income|expense|bank|balance|spend/.test(t);
   var needsOverview    = /overview|briefing|summary|how are we|what.s happening|how.s business/.test(t);
@@ -2297,6 +2392,11 @@ function handleCommand(text){
   Promise.all(fetches).then(function(results){
     var leadsData=results[0], ctData=results[1], finData=results[2], stockData=results[3], pendingData=results[4];
 
+    // Lead lists are answered straight from the data, never by the AI
+    if (leadIntent && leadsData && !leadsData.error && leadsData.leads) {
+      return answerLeadsDirect(leadIntent, leadsData, new Date());
+    }
+
     // ── SYSTEM PROMPT — tight and clear ──
     var sys =
       'You are Jarvis, the AI business assistant for IVA, '+
@@ -2307,6 +2407,8 @@ function handleCommand(text){
       'You are intelligent, sharp and proactive — give insights, analysis and recommendations freely. '+
       'You cannot send an email directly from this chat. Emails are drafted and approved by Johan in a separate step. If a request to email something reaches you here, never say it has been sent or scheduled: tell Johan in one sentence to say it again as for example "email me the overview tomorrow at 8". '+
       'You CANNOT send WhatsApp messages or make calls — if asked, say so in one sentence then move on. '+
+      'ACCURACY RULES: Use ONLY names, numbers and dates that appear in the data below. Never invent, guess or fill in a name. If the answer is not in the data, say you do not have it. '+
+      'A CONTRACTOR is the person who sent in a lead; a CLIENT is the customer of that lead. Never mix them up or use one in place of the other. '+
       'Today: '+new Date().toDateString()+'.\n\n';
 
     // ── CONTRACTOR DIRECTORY — always included ──
@@ -2326,7 +2428,7 @@ function handleCommand(text){
       });
       sys += 'LEADS: total='+leads.length+' new='+st.new+' contacted='+st.contacted+' won='+st.won+' lost='+st.lost+'\n';
       if(window._jarvisStale.leads) sys += 'NOTE: the live lead refresh failed, so these lead figures are about '+window._jarvisStale.leads+' minutes old. Mention this briefly when you give lead counts.\n';
-      sys += leads.slice(0,20).map(l=>'- '+(l.icName||resolveIC(l.icCode)||l.icCode)+' | '+l.clientName+' | '+l.status+' | '+l.timestamp).join('\n')+'\n\n';
+      sys += 'LEAD LIST (newest first, max 40 shown of '+leads.length+'):\n' + leads.slice(0,40).map(l=>'- CONTRACTOR: '+(l.icName||resolveIC(l.icCode)||l.icCode)+' | CLIENT: '+l.clientName+' | STATUS: '+l.status+' | DATE: '+l.timestamp).join('\n')+'\n\n';
     }
     if(ctData && !ctData.error){
       var cts = ctData.contractors||[];
@@ -2400,7 +2502,8 @@ function handleCommand(text){
     });
 
   }).then(function(answer){
-    respond(answer, text);
+    if (answer && typeof answer === 'object' && answer.display) respondList(answer, text);
+    else respond(answer, text);
   }).catch(function(){
     respond('The AI assistant is under high demand right now, ' + jarvisUserTitle + '. Your business data is still accessible — try pressing the Leads, Stock or Financial buttons directly.', text);
   });
@@ -3716,6 +3819,8 @@ function runDiagnostics() {
   lines.push('CACHE — LEADS      : ' + (jarvisCachedLeads ? 'Loaded (' + (jarvisCachedLeads.total || 0) + ' leads, ' + storedContacted + ' contacted, ' + jarvisCacheAgeText('leads') + ')' : 'Not loaded'));
   lines.push('CACHE — CONTRACTORS: ' + (jarvisCachedContractors ? 'Loaded (' + (jarvisCachedContractors.contractors ? jarvisCachedContractors.contractors.length : 0) + ' active, ' + jarvisCacheAgeText('contractors') + ')' : 'Not loaded'));
   lines.push('CACHE — DIRECTORY  : ' + (Object.keys(jarvisContractorMap).length ? 'Loaded (' + Object.keys(jarvisContractorMap).length + ' IC codes)' : 'Not loaded'));
+  var leadSelf; try { leadSelf = leadAnswersSelfTest(); } catch(e) { leadSelf = ['error: ' + e.message]; }
+  lines.push('LEAD ANSWERS       : ' + (leadSelf.length ? 'FAIL (' + leadSelf.join(', ') + ')' : 'OK — lead lists come straight from the sheet (no AI), rules pass'));
   lines.push('─'.repeat(42));
   lines.push('BACKEND CONNECTIVITY — pinging endpoints…');
   content.textContent = lines.join('\n');
