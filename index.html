@@ -678,7 +678,7 @@ function buildOrbital() {
   if (orbEl) {
     let g = '';
     if (isPhone) g = Math.round(W * 0.37) + 'px';
-    else if (isWide) g = Math.round(Math.max(190, Math.min(280, H * 0.46))) + 'px';
+    else if (isWide) g = Math.round(Math.max(190, Math.min(340, H - 230))) + 'px';
     orbEl.style.width = g; orbEl.style.height = g;
   }
   const globeR = (orbEl ? orbEl.offsetWidth : 200) / 2; // actual rendered size
