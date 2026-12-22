@@ -4527,6 +4527,7 @@ function loadValuations() {
       return;
     }
     var vals = data.valuations || [];
+    window._valMeta = {};
     label.textContent = vals.length + ' request' + (vals.length !== 1 ? 's' : '');
     if (!vals.length) {
       content.innerHTML = renderValEmpty('No valuation requests yet.<br>Share your free valuation form link to start receiving submissions.');
@@ -4584,6 +4585,9 @@ function renderValCard(v, idx) {
 
   var cardId = 'valCard_' + idx;
   var rowIndex = v.row_index || '';
+  if (!window._valMeta) window._valMeta = {};
+  window._valMeta[idx] = { row: rowIndex, ts: ts };
+  var hasPng = !!v.has_png, pngUrl = v.png_url || '', waUrl = v.wa_url || '';
 
   // Store copy text safely in a global map keyed by idx
   if (!window._valCopyData) window._valCopyData = {};
@@ -4608,6 +4612,23 @@ function renderValCard(v, idx) {
       (cond     ? '<div style="grid-column:1/-1;">🔧 ' + escHtml(cond.split('—')[0].trim()) + '</div>' : '') +
       (details  ? '<div style="grid-column:1/-1;color:#94a3b8;font-style:italic;">"' + escHtml(details.substring(0, 120)) + (details.length > 120 ? '…' : '') + '"</div>' : '') +
       (wantsIva === 'Yes' ? '<div style="grid-column:1/-1;color:#22c55e;">✅ Wants IVA to sell</div>' : '') +
+    '</div>' +
+
+    // Valuation PNG + WhatsApp to the client
+    '<div id="valPngBox_' + idx + '" style="border:1px solid rgba(37,211,102,0.25);background:rgba(37,211,102,0.04);border-radius:10px;padding:10px;margin-bottom:10px;">' +
+      '<div style="font-size:0.68rem;letter-spacing:1.5px;color:#64748b;margin-bottom:8px;font-family:\'Orbitron\',sans-serif;">VALUATION PNG</div>' +
+      '<input type="file" accept="image/png" id="valFile_' + idx + '" style="display:none;" onchange="valUploadPng(' + idx + ', this)">' +
+      (hasPng
+        ? '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+            (waUrl
+              ? '<a href="' + escHtml(waUrl) + '" target="_blank" rel="noopener" style="flex:2;min-width:150px;text-align:center;text-decoration:none;padding:10px;border-radius:8px;border:1px solid rgba(37,211,102,0.6);background:rgba(37,211,102,0.15);color:#25d366;font-family:\'Orbitron\',sans-serif;font-size:0.68rem;letter-spacing:1.5px;font-weight:700;">💬 WHATSAPP CLIENT</a>'
+              : '<div style="flex:2;min-width:150px;font-size:0.75rem;color:#f59e0b;">The cell number is not a valid South African number, so there is no WhatsApp button. Fix it in the valuation sheet.</div>') +
+            '<a href="' + escHtml(pngUrl) + '" target="_blank" rel="noopener" style="flex:1;min-width:80px;text-align:center;text-decoration:none;padding:10px;border-radius:8px;border:1px solid rgba(212,175,55,0.35);color:#d4af37;font-family:\'Orbitron\',sans-serif;font-size:0.62rem;letter-spacing:1.5px;">🖼 VIEW</a>' +
+            '<button onclick="document.getElementById(\'valFile_' + idx + '\').click()" style="flex:1;min-width:80px;padding:10px;border-radius:8px;border:1px solid rgba(148,163,184,0.35);background:none;color:#94a3b8;font-family:\'Orbitron\',sans-serif;font-size:0.62rem;letter-spacing:1.5px;cursor:pointer;">↻ REPLACE</button>' +
+            '<button onclick="valRemovePng(' + idx + ')" style="padding:10px 12px;border-radius:8px;border:1px solid rgba(239,68,68,0.3);background:none;color:#ef4444;font-size:0.7rem;cursor:pointer;" title="Remove the PNG">✕</button>' +
+          '</div>'
+        : '<button onclick="document.getElementById(\'valFile_' + idx + '\').click()" style="width:100%;padding:10px;border-radius:8px;border:1px dashed rgba(37,211,102,0.5);background:none;color:#25d366;font-family:\'Orbitron\',sans-serif;font-size:0.68rem;letter-spacing:1.5px;cursor:pointer;">📎 UPLOAD VALUATION PNG</button>') +
+      '<div id="valPngMsg_' + idx + '" style="font-size:0.72rem;color:#94a3b8;margin-top:6px;min-height:1em;"></div>' +
     '</div>' +
 
     // Action buttons
@@ -4648,6 +4669,64 @@ function copyValInfo(idx) {
   } else {
     fallback();
   }
+}
+
+// ── valuation PNG: upload, replace, remove ──
+function valPngMsg(idx, text, bad) {
+  var m = document.getElementById('valPngMsg_' + idx);
+  if (m) { m.textContent = text || ''; m.style.color = bad ? '#f87171' : '#94a3b8'; }
+}
+function valPostJarvis(payload) {
+  payload.token = jarvisToken;
+  return fetch(JARVIS_BACKEND, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(payload) })
+    .then(function (r) { return r.json(); })
+    .then(function (res) { if (res && res.authRequired) { jarvisAuthExpired(); throw new Error('Your session expired. Enter your PIN and try again.'); } return res; });
+}
+// Reads the chosen PNG. A very large one is shrunk (still a PNG) so it can be sent from a phone.
+function valReadPng(file) {
+  return new Promise(function (resolve, reject) {
+    if (!file) { reject(new Error('No file chosen.')); return; }
+    if (!/png$/i.test(file.type || '') && !/\.png$/i.test(file.name || '')) { reject(new Error('Please choose a PNG file.')); return; }
+    var fr = new FileReader();
+    fr.onerror = function () { reject(new Error('The file could not be read.')); };
+    fr.onload = function () {
+      var url = String(fr.result || '');
+      if (file.size <= 4 * 1024 * 1024) { resolve(url.replace(/^data:image\/png;base64,/, '')); return; }
+      var im = new Image();
+      im.onerror = function () { reject(new Error('The picture could not be read.')); };
+      im.onload = function () {
+        var sc = Math.min(1, 1800 / Math.max(im.width, im.height)), c = document.createElement('canvas');
+        c.width = Math.round(im.width * sc); c.height = Math.round(im.height * sc);
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+        var out = c.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+        if (out.length > 7.5 * 1024 * 1024) reject(new Error('The PNG is too big even after shrinking (6 MB at most).')); else resolve(out);
+      };
+      im.src = url;
+    };
+    fr.readAsDataURL(file);
+  });
+}
+function valUploadPng(idx, input) {
+  var meta = window._valMeta && window._valMeta[idx], file = input && input.files && input.files[0];
+  if (!meta || !file) return;
+  valPngMsg(idx, 'Reading the PNG…');
+  valReadPng(file).then(function (b64) {
+    valPngMsg(idx, 'Saving it privately…');
+    return valPostJarvis({ action: 'uploadValuationPng', rowIndex: meta.row, timestamp: meta.ts, png: b64 });
+  }).then(function (res) {
+    if (res && res.ok) { loadValuations(); }
+    else { valPngMsg(idx, (res && res.error) || 'Could not save the PNG.', true); input.value = ''; }
+  }).catch(function (e) {
+    valPngMsg(idx, (e && e.message) || 'Could not reach the server. Try again.', true); input.value = '';
+  });
+}
+function valRemovePng(idx) {
+  var meta = window._valMeta && window._valMeta[idx];
+  if (!meta || !confirm('Remove this valuation PNG? The link stops working.')) return;
+  valPngMsg(idx, 'Removing…');
+  valPostJarvis({ action: 'removeValuationPng', rowIndex: meta.row, timestamp: meta.ts }).then(function (res) {
+    if (res && res.ok) loadValuations(); else valPngMsg(idx, (res && res.error) || 'Could not remove it.', true);
+  }).catch(function (e) { valPngMsg(idx, (e && e.message) || 'Could not reach the server.', true); });
 }
 
 function markValDone(cardId, rowIndex) {
