@@ -627,6 +627,7 @@ const COMMANDS = [
   { icon:'📞', text:'SELLERS',    sub:'Stock owners',     cmd:'__SELLERS__' },
   { icon:'🧠', text:'MEMORY', sub:'What I know', cmd:'__MEMORY__' },
   { icon:'🌍', text:'WEBSITE', sub:'Live stock', cmd:'__WEBSITE__' },
+  { icon:'📣', text:'POST', sub:'Social media', cmd:'__POST__' },
 ];
 
 function makeOrbBtn(cmd) {
@@ -644,6 +645,7 @@ function makeOrbBtn(cmd) {
                       cmd.cmd === '__CALENDAR__'     ? openCalendarPanel() :
                       cmd.cmd === '__MEMORY__' ? openMemoryPanel() :
                       cmd.cmd === '__WEBSITE__' ? openWebsitePanel() :
+                      cmd.cmd === '__POST__' ? openPostPanel() :
                       cmd.cmd === '__SELLERS__'      ? openSellersPanel() :
                       cmd.cmd === '__STOCK_REVIEW__' ? openStockReviewPanel() :
                       handleCommand(cmd.cmd);
@@ -666,6 +668,7 @@ function buildOrbital() {
   const globeR = (orbEl ? orbEl.offsetWidth : 200) / 2; // actual rendered size
   const orbitR = Math.min(cx, cy) * (isPhone ? 0.86 : 0.82); // radius to button centres
   const n = COMMANDS.length;
+  const slots = (isPhone && n % 2 === 1) ? n + 1 : n;
 
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   svg.innerHTML = '';
@@ -683,7 +686,8 @@ function buildOrbital() {
   btnWrap.innerHTML = '';
 
   COMMANDS.forEach((cmd, i) => {
-    const angle = (i / n) * Math.PI * 2 - Math.PI / 2; // start at top
+    // phones alternate two rings, so an odd number of buttons gets one empty place at the top (the first and last would otherwise sit side by side on the same ring)
+    const angle = (i / slots) * Math.PI * 2 - Math.PI / 2; // start at top
     // phones: every second label sits on a smaller inner ring so the words never touch
     const rr = (isPhone && i % 2 === 1) ? orbitR * 0.72 : orbitR;
     const bx = cx + rr * Math.cos(angle);
@@ -3061,6 +3065,154 @@ function adSocialRetry(i) {
     st.social = { configured: true, fb: { status: 'failed', text: (e && e.message) || 'Could not reach the server.' }, ig: { status: 'none', text: '' } }; adPortalRender(i);
   });
 }
+// ── POST panel: a post that is not a stock ad (poster, picture, engagement text) to the IVA Facebook Page and / or Instagram ──
+// The picture is made into a JPEG here in the browser. The server posts once per platform per post id, so TRY AGAIN can never double post.
+var _post = null;
+function postNewState() { return { id: '', img: null, previewUrl: '', busy: false, result: null, caption: '', fb: true, ig: true, note: '' }; }
+function postIsDone(r) {
+  if (!r || r.error) return false;
+  var fin = function (x) { return !x || x.status === 'ok' || x.status === 'already' || x.status === 'skipped'; };
+  return fin(r.fb) && fin(r.ig);
+}
+function openPostPanel() {
+  if (!_post || postIsDone(_post.result)) _post = postNewState();
+  postRenderForm();
+  document.getElementById('postPanelOverlay').style.display = 'flex';
+}
+function closePostPanel() {
+  var t = document.getElementById('postText'); if (t && _post) _post.caption = t.value;
+  document.getElementById('postPanelOverlay').style.display = 'none';
+}
+function postReset() { if (_post && _post.previewUrl) { try { URL.revokeObjectURL(_post.previewUrl); } catch (e) {} } _post = postNewState(); postRenderForm(); }
+function postRenderForm() {
+  var st = _post, c = document.getElementById('postPanelContent');
+  var lab = 'color:#aaa;font-size:0.72rem;letter-spacing:1px;margin:14px 0 6px;';
+  var h = '';
+  h += '<div style="' + lab + 'margin-top:0;">PICTURE OR POSTER (OPTIONAL FOR FACEBOOK)</div>';
+  h += '<input type="file" id="postFile" accept="image/*" onchange="postPickFile(this)" style="display:none;">';
+  h += '<div id="postPicBox">' + postPicHtml() + '</div>';
+  h += '<div style="' + lab + '">TEXT</div>';
+  h += '<textarea id="postText" rows="7" oninput="postCount()" placeholder="Write the post here. Questions, tips and stories get the most replies." style="width:100%;box-sizing:border-box;background:#0d0d1a;border:1px solid #00d4ff44;border-radius:8px;padding:10px 12px;color:#fff;font-size:0.95rem;outline:none;resize:vertical;font-family:inherit;"></textarea>';
+  h += '<div id="postCount" style="color:#789;font-size:0.72rem;margin-top:4px;"></div>';
+  h += '<div style="' + lab + '">POST TO</div>';
+  h += '<div style="display:flex;gap:18px;color:#cde;font-size:0.9rem;">';
+  h += '<label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="postFb" onchange="postCount()"> Facebook Page</label>';
+  h += '<label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="postIg" onchange="postCount()"> Instagram</label>';
+  h += '</div>';
+  h += '<div id="postNote" style="margin-top:8px;font-size:0.74rem;"></div>';
+  h += '<div style="margin-top:16px;display:flex;gap:10px;align-items:center;"><span id="postGoBox"></span><span id="postResetBox"></span></div>';
+  h += '<div id="postStatus" style="margin-top:12px;font-size:0.78rem;"></div>';
+  c.innerHTML = h;
+  document.getElementById('postText').value = st.caption || '';
+  document.getElementById('postFb').checked = !!st.fb;
+  document.getElementById('postIg').checked = !!st.ig;
+  postCount(); postRenderStatus();
+}
+function postPicHtml() {
+  var st = _post;
+  if (!st.img) return '<div style="display:flex;gap:8px;align-items:center;">' + adBtn('📷 ADD PICTURE', "document.getElementById('postFile').click()", 'go') + '<span style="color:#789;font-size:0.74rem;">' + adEsc(st.note || 'Photo, poster or screenshot') + '</span></div>';
+  return '<img src="' + st.previewUrl + '" alt="" style="display:block;max-width:100%;max-height:260px;border-radius:8px;border:1px solid #ffffff22;margin-bottom:8px;">' +
+    '<div style="display:flex;gap:8px;">' + adBtn('CHANGE', "document.getElementById('postFile').click()", 'plain') + adBtn('REMOVE', 'postRemovePic()', 'plain') + '</div>';
+}
+function postRefreshPic() { var b = document.getElementById('postPicBox'); if (b) b.innerHTML = postPicHtml(); postCount(); }
+function postPickFile(inp) {
+  var f = inp && inp.files && inp.files[0]; if (!f || !_post) return;
+  var url = URL.createObjectURL(f);
+  adLoadImg(url).then(function (img) {
+    if (_post.previewUrl) { try { URL.revokeObjectURL(_post.previewUrl); } catch (e) {} }
+    _post.img = img; _post.previewUrl = url; _post.note = '';
+    postRefreshPic();
+  }).catch(function () {
+    try { URL.revokeObjectURL(url); } catch (e) {}
+    _post.note = 'That picture could not be read. Try a screenshot or a JPEG.'; postRefreshPic();
+  });
+  inp.value = '';
+}
+function postRemovePic() { if (!_post) return; if (_post.previewUrl) { try { URL.revokeObjectURL(_post.previewUrl); } catch (e) {} } _post.img = null; _post.previewUrl = ''; _post.note = ''; postRefreshPic(); }
+function postCount() {
+  var t = document.getElementById('postText'); if (!t || !_post) return;
+  _post.caption = t.value; _post.fb = document.getElementById('postFb').checked; _post.ig = document.getElementById('postIg').checked;
+  var n = t.value.length, igMax = 2200;
+  var cnt = document.getElementById('postCount');
+  cnt.textContent = n + ' characters' + (_post.ig && n > igMax ? ' \u00B7 Instagram will cut it to ' + igMax : '');
+  cnt.style.color = (_post.ig && n > igMax) ? '#ffb74d' : '#789';
+  var note = document.getElementById('postNote'), msg = '', col = '#ffb74d';
+  if (_post.ig && !_post.img) msg = _post.fb ? 'Instagram needs a picture, so this will go to Facebook only.' : 'Instagram needs a picture. Add one, or tick Facebook.';
+  else if (!_post.fb && !_post.ig) msg = 'Tick Facebook or Instagram.';
+  else if (_post.ig && _post.img) { col = '#789'; msg = 'Pictures that are very tall or very wide get dark side bars so Instagram accepts them.'; }
+  note.textContent = msg; note.style.color = col;
+  postRenderButtons();
+}
+function postRenderButtons() {
+  var st = _post, go = document.getElementById('postGoBox'), rs = document.getElementById('postResetBox'); if (!go) return;
+  var done = postIsDone(st.result);
+  if (st.busy) { go.innerHTML = adBtn('POSTING\u2026', '', 'plain', 'opacity:0.6;pointer-events:none;'); rs.innerHTML = ''; return; }
+  if (done) { go.innerHTML = adBtn('NEW POST', 'postReset()', 'go'); rs.innerHTML = ''; return; }
+  var retry = st.result && ((st.result.fb && st.result.fb.status === 'failed') || (st.result.ig && st.result.ig.status === 'failed') || st.result.error);
+  go.innerHTML = adBtn(retry ? 'TRY AGAIN' : 'POST NOW', 'postSend()', 'go', 'padding:10px 22px;font-size:0.84rem;');
+  rs.innerHTML = st.id ? adBtn('NEW POST', "if(confirm('Start a new post? This one is not finished.'))postReset()", 'plain') : '';
+}
+function postRenderStatus() {
+  var el = document.getElementById('postStatus'); if (!el || !_post) return;
+  var r = _post.result, h = '';
+  if (_post.busy) h = '<div style="color:#ffb74d;font-weight:700;">Posting\u2026 this can take up to 30 seconds.</div>';
+  else if (r && r.error) h = '<div style="color:#ff8a80;"><b>\u26A0 Not posted.</b> ' + adEsc(r.error) + '</div>';
+  else if (r) {
+    var line = function (name, x) {
+      if (!x || x.status === 'skipped') return x && x.text ? '<div style="color:#9aa;">' + name + ': ' + adEsc(x.text) + '</div>' : '';
+      if (x.status === 'ok' || x.status === 'already') return '<div style="color:#00e676;font-weight:700;">\u2713 ' + name + ' ' + adEsc(x.text) + '</div>';
+      if (x.status === 'stuck') return '<div style="color:#ff8a80;font-weight:700;">\u26A0 ' + name + ': ' + adEsc(x.text) + '</div>';
+      return '<div style="color:#ff8a80;"><b>\u26A0 ' + name + ' NOT posted.</b> ' + adEsc(x.text) + '</div>';
+    };
+    h = line('Facebook', r.fb) + line('Instagram', r.ig);
+    if (postIsDone(r)) h += '<div style="color:#789;margin-top:6px;">Logged on the Social Posts tab.</div>';
+  }
+  el.innerHTML = h; postRenderButtons();
+}
+// A picture for the post as base64 JPEG text: longest side 1600, and (Instagram only) padded with dark bars when the shape is outside 4:5 to 1.91:1
+function postMakeJpeg(img, forIg) {
+  var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height, s = Math.min(1, 1600 / Math.max(w, h));
+  var dw = Math.max(1, Math.round(w * s)), dh = Math.max(1, Math.round(h * s)), cw = dw, ch = dh;
+  if (forIg) {
+    var ratio = dw / dh;
+    if (ratio < 0.8) cw = Math.ceil(dh * 0.81);
+    else if (ratio > 1.91) ch = Math.ceil(dw / 1.9);
+  }
+  var c = document.createElement('canvas'); c.width = cw; c.height = ch;
+  var x = c.getContext('2d'); x.fillStyle = '#0a0a14'; x.fillRect(0, 0, cw, ch);
+  x.drawImage(img, Math.round((cw - dw) / 2), Math.round((ch - dh) / 2), dw, dh);
+  return new Promise(function (res, rej) { c.toBlob(function (b) { b ? res(b) : rej(new Error('picture')); }, 'image/jpeg', 0.9); }).then(adBlobToB64);
+}
+function postSend() {
+  var st = _post; if (!st || st.busy) return;
+  postCount();
+  var caption = st.caption.replace(/^\s+|\s+$/g, '');
+  var fb = st.fb, ig = st.ig;
+  if (!fb && !ig) { st.result = { error: 'Tick Facebook or Instagram.' }; postRenderStatus(); return; }
+  if (!caption && !st.img) { st.result = { error: 'Add a picture or some text first.' }; postRenderStatus(); return; }
+  if (ig && !st.img && !fb) { st.result = { error: 'Instagram needs a picture. Add one, or tick Facebook.' }; postRenderStatus(); return; }
+  var names = (fb ? 'the IVA Facebook Page' : '') + (fb && ig ? ' and ' : '') + (ig ? 'Instagram' : '');
+  if (!st.id && !confirm('Post this to ' + names + ' now?\n\nIt goes out straight away.')) return;
+  if (!st.id) st.id = 'P' + Date.now().toString(36) + Math.random().toString(36).substring(2, 8);
+  st.busy = true; st.result = null; postRenderStatus();
+  var lockIds = ['postText', 'postFb', 'postIg']; lockIds.forEach(function (id) { var e = document.getElementById(id); if (e) e.disabled = true; });
+  var who = (typeof jarvisUserName !== 'undefined' && (jarvisUserName === 'Johan' || jarvisUserName === 'Luanne')) ? jarvisUserName : '';
+  var pic = st.img ? postMakeJpeg(st.img, ig && !!st.img) : Promise.resolve('');
+  pic.then(function (b64) {
+    return fetch(JARVIS_BACKEND, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'freePost', postId: st.id, caption: caption, image: b64, fb: fb, ig: ig, user: who, token: jarvisToken }) }).then(function (r) { return r.json(); });
+  }).then(function (res) {
+    if (res && res.authRequired) { jarvisAuthExpired(); st.result = { error: 'Your session expired. Enter your PIN and press TRY AGAIN.' }; }
+    else if (res && res.ok) st.result = res;
+    else st.result = { error: (res && res.error) || 'Not posted.' };
+  }).catch(function (e) {
+    st.result = { error: 'No answer from the server, so it is not clear whether it was posted. Check the Page, then press TRY AGAIN (a post can never go out twice).' };
+  }).then(function () {
+    st.busy = false;
+    lockIds.forEach(function (id) { var e = document.getElementById(id); if (e) e.disabled = false; });
+    postRenderStatus();
+  });
+}
 // ── website: the ad is also put on the IVA website when the price is confirmed (once only; a retry and a remove button) ──
 function adWebsiteFromServer(a) {
   var c = String(a.webPosted || '').trim();
@@ -3754,6 +3906,17 @@ function copyDiagnostics() {
       <button onclick="closeAdsPanel()" style="background:none;border:none;color:#aaa;font-size:1.4rem;cursor:pointer;line-height:1;">✕</button>
     </div>
     <div id="adsPanelContent"></div>
+  </div>
+</div>
+
+<!-- ── POST PANEL OVERLAY (free posting: picture / poster / text to Facebook and Instagram) ── -->
+<div id="postPanelOverlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.85);z-index:9999;align-items:flex-start;justify-content:center;overflow-y:auto;padding:20px 0;">
+  <div style="background:#1a1a2e;border:1px solid #00d4ff44;border-radius:16px;padding:24px;width:94%;max-width:480px;margin:auto;">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">
+      <span style="color:#00d4ff;font-size:1.1rem;font-weight:700;letter-spacing:1px;">📣 NEW POST</span>
+      <button onclick="closePostPanel()" style="background:none;border:none;color:#aaa;font-size:1.4rem;cursor:pointer;line-height:1;">✕</button>
+    </div>
+    <div id="postPanelContent"></div>
   </div>
 </div>
 
