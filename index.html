@@ -4234,6 +4234,7 @@ function copyDiagnostics() {
       <input id="sellersSearch" type="text" placeholder="Search name, make, model, year…" oninput="renderSellers()"
         style="width:100%;box-sizing:border-box;background:#0d0d1a;border:1px solid #25d36644;border-radius:8px;padding:9px 12px;color:#fff;font-size:0.9rem;outline:none;">
     </div>
+    <div id="sellersMsg" style="padding:6px 18px 0;min-height:16px;font-size:0.76rem;color:#94a3b8;flex-shrink:0;"></div>
     <div id="sellersContent" style="overflow-y:auto;padding:12px 16px 16px;flex:1;min-height:0;"></div>
   </div>
 </div>
@@ -5813,14 +5814,16 @@ function calAddFromPanel() {
   startCalendarDraft(v);
 }
 
-// ── Sellers panel (stock owners + WhatsApp) ──
-var _sellers = [];
+// ── Sellers panel (stock owners + WhatsApp availability check + SOLD) ──
+var _sellers = [], _sellGroups = [], _sellFilter = 'all';
 function openSellersPanel() {
   document.getElementById('sellersPanelOverlay').style.display = 'flex';
   document.getElementById('sellersSearch').value = '';
+  sellMsg('');
   loadSellers();
 }
 function closeSellersPanel() { document.getElementById('sellersPanelOverlay').style.display = 'none'; }
+function sellMsg(t, bad) { var m = document.getElementById('sellersMsg'); if (m) { m.style.color = bad ? '#ff8a80' : '#94a3b8'; m.textContent = t || ''; } }
 
 function sellerWaNumber(raw) {
   var d = String(raw || '').replace(/[^0-9]/g, '');
@@ -5837,34 +5840,95 @@ function loadSellers() {
   box.innerHTML = '<div style="color:#64748b;text-align:center;padding:30px;">Loading…</div>';
   callBackend('getStock').then(function(r) {
     var items = (r && r.items) || [];
-    _sellers = items.filter(function(it) { return it.seller; }).sort(function(a, b) { return (b.tsMs || 0) - (a.tsMs || 0); });
+    _sellers = items.filter(function(it) { return it.seller && String(it.status || '').toLowerCase() !== 'sold'; }).sort(function(a, b) { return (b.tsMs || 0) - (a.tsMs || 0); });
     renderSellers();
   }).catch(function() { box.innerHTML = '<div style="color:#ff6666;padding:20px;">No answer from the server.</div>'; });
 }
+
+// "Asked 2026-12-23" | "Available 2026-12-23" -> { word, days } (days null when there is no date)
+function sellAvail(it) {
+  var m = /^(Asked|Available)\s+(\d{4})-(\d\d)-(\d\d)/.exec(String(it.availCheck || ''));
+  if (!m) return { word: '', days: null };
+  return { word: m[1], days: Math.max(0, Math.floor((Date.now() - new Date(+m[2], +m[3] - 1, +m[4], 12).getTime()) / 86400000)) };
+}
+function sellItemName(it) { return [it.year, it.make, it.model].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim() || 'your item'; }
+// The WhatsApp text: one item asks directly, several items are listed. Pure.
+function sellerAskText(items, who) {
+  var intro = 'Hi, it\u2019s ' + (who || 'Johan') + ' from IVA. ';
+  if (items.length === 1) return intro + 'Is your ' + sellItemName(items[0]) + ' still available, or has it been sold already? Please let me know. Thank you.';
+  return intro + 'We have these items of yours listed. Please tell me which are still available and which are sold:\n\n' +
+    items.map(function (it, i) { return (i + 1) + '. ' + sellItemName(it); }).join('\n') + '\n\nThank you.';
+}
+function sellerGroupsOf(list) {
+  var by = {}, order = [];
+  list.forEach(function (it) {
+    var wa = sellerWaNumber(it.whatsapp || it.contact), key = wa || ('n:' + String(it.seller).toLowerCase().trim());
+    if (!by[key]) { by[key] = { key: key, name: it.seller, num: it.whatsapp || it.contact, wa: wa, items: [] }; order.push(key); }
+    by[key].items.push(it);
+  });
+  return order.map(function (k) { return by[k]; });
+}
+function sellSetFilter(f) { _sellFilter = f; renderSellers(); }
 
 function renderSellers() {
   var box = document.getElementById('sellersContent');
   var q = (document.getElementById('sellersSearch').value || '').toLowerCase().trim();
   var list = _sellers.filter(function(it) {
-    if (!q) return true;
-    return [it.seller, it.make, it.model, it.year, it.contact, it.whatsapp].join(' ').toLowerCase().indexOf(q) > -1;
+    if (q && [it.seller, it.make, it.model, it.year, it.contact, it.whatsapp].join(' ').toLowerCase().indexOf(q) === -1) return false;
+    if (_sellFilter === 'due') { var a = sellAvail(it); return a.days === null || a.days >= 14; }
+    return true;
   });
-  document.getElementById('sellersCount').textContent = list.length + ' item' + (list.length === 1 ? '' : 's') + (q ? ' found' : ' registered');
-  if (!list.length) { box.innerHTML = '<div style="color:#64748b;text-align:center;padding:30px;">' + (q ? 'No match.' : 'No registered stock yet.') + '</div>'; return; }
-  box.innerHTML = list.map(function(it) {
-    var num = it.whatsapp || it.contact;
-    var wa = sellerWaNumber(num);
-    var btn = wa
-      ? '<a href="https://wa.me/' + wa + '" target="_blank" rel="noopener" title="Open WhatsApp chat" style="display:inline-block;background:#25d366;color:#04230f;font-weight:700;font-size:0.8rem;border-radius:8px;padding:8px 12px;text-decoration:none;white-space:nowrap;">WhatsApp</a>'
+  _sellGroups = sellerGroupsOf(list);
+  document.getElementById('sellersCount').textContent = list.length + ' item' + (list.length === 1 ? '' : 's') + ' \u00B7 ' + _sellGroups.length + ' seller' + (_sellGroups.length === 1 ? '' : 's') + (q ? ' found' : '');
+  var chip = function (f, t) { return '<button onclick="sellSetFilter(\'' + f + '\')" style="background:' + (_sellFilter === f ? 'rgba(37,211,102,0.25)' : 'none') + ';border:1px solid #25d36666;color:#25d366;border-radius:14px;padding:4px 12px;font-size:0.72rem;font-weight:700;cursor:pointer;">' + t + '</button>'; };
+  var h = '<div style="display:flex;gap:8px;margin-bottom:10px;">' + chip('all', 'ALL') + chip('due', 'NOT CHECKED 14+ DAYS') + '</div>';
+  if (!list.length) { box.innerHTML = h + '<div style="color:#64748b;text-align:center;padding:30px;">' + (q || _sellFilter === 'due' ? 'Nothing here.' : 'No registered stock yet.') + '</div>'; return; }
+  h += _sellGroups.map(function(g, gi) {
+    var who = (typeof jarvisUserName !== 'undefined' && jarvisUserName) ? jarvisUserName : 'Johan';
+    var btn = g.wa
+      ? '<a href="https://wa.me/' + g.wa + '?text=' + encodeURIComponent(sellerAskText(g.items, who)) + '" target="_blank" rel="noopener" onclick="sellerAsked(' + gi + ')" title="Opens WhatsApp with the question ready. You press send." style="display:inline-block;background:#25d366;color:#04230f;font-weight:700;font-size:0.8rem;border-radius:8px;padding:8px 12px;text-decoration:none;white-space:nowrap;">ASK ON WHATSAPP</a>'
       : '<span style="color:#64748b;font-size:0.75rem;">no number</span>';
-    var what = [it.make, it.model, it.year].filter(Boolean).join(' ');
-    return '<div style="display:flex;align-items:center;gap:10px;padding:10px 12px;margin-bottom:7px;border-radius:10px;border:1px solid #ffffff14;background:rgba(255,255,255,0.03);">' +
-      '<div style="flex:1;min-width:0;">' +
-        '<div style="color:#fff;font-size:0.92rem;word-break:break-word;">' + escHtml(it.seller) + '</div>' +
-        '<div style="color:#ffaa00;font-size:0.8rem;margin-top:2px;">' + escHtml(what || 'No vehicle details') + '</div>' +
-        '<div style="color:#94a3b8;font-size:0.75rem;margin-top:2px;">' + escHtml(num || '') + '</div>' +
-      '</div>' + btn + '</div>';
+    var rows = g.items.map(function (it) {
+      var a = sellAvail(it), age = a.days === null ? '<span style="color:#ffb74d;">not checked yet</span>' : '<span style="color:' + (a.word === 'Available' ? '#00e676' : '#94a3b8') + ';">' + a.word + ' ' + (a.days === 0 ? 'today' : a.days + ' d ago') + '</span>';
+      return '<div style="padding:8px 0;border-top:1px solid #ffffff10;"><div style="color:#ffaa00;font-size:0.82rem;">' + escHtml(sellItemName(it)) + '</div>' +
+        '<div style="font-size:0.7rem;margin:2px 0 6px;">' + escHtml(it.itemId) + ' \u00B7 ' + age + '</div>' +
+        '<div style="display:flex;gap:8px;"><button onclick="sellerAvailable(\'' + escHtml(it.itemId) + '\')" style="background:none;border:1px solid #00e676;color:#00e676;border-radius:7px;padding:5px 10px;font-size:0.72rem;font-weight:700;cursor:pointer;">STILL AVAILABLE</button>' +
+        '<button onclick="sellerSold(\'' + escHtml(it.itemId) + '\')" style="background:none;border:1px solid #ff8a80;color:#ff8a80;border-radius:7px;padding:5px 10px;font-size:0.72rem;font-weight:700;cursor:pointer;">SOLD</button></div></div>';
+    }).join('');
+    return '<div style="padding:10px 12px;margin-bottom:9px;border-radius:10px;border:1px solid #ffffff14;background:rgba(255,255,255,0.03);">' +
+      '<div style="display:flex;align-items:center;gap:10px;"><div style="flex:1;min-width:0;"><div style="color:#fff;font-size:0.92rem;word-break:break-word;">' + escHtml(g.name) + '</div>' +
+      '<div style="color:#94a3b8;font-size:0.75rem;margin-top:2px;">' + escHtml(g.num || '') + ' \u00B7 ' + g.items.length + ' item' + (g.items.length === 1 ? '' : 's') + '</div></div>' + btn + '</div>' + rows + '</div>';
   }).join('');
+  box.innerHTML = h;
+}
+function sellWho() { return (typeof jarvisUserName !== 'undefined' && (jarvisUserName === 'Johan' || jarvisUserName === 'Luanne')) ? jarvisUserName : ''; }
+function sellStamp(ids, word) {
+  var d = new Date(), v = word + ' ' + d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+  _sellers.forEach(function (it) { if (ids.indexOf(it.itemId) !== -1) it.availCheck = v; });
+}
+// Pressing ASK ON WHATSAPP opens the chat (the link does that); here the question is only recorded as asked
+function sellerAsked(gi) {
+  var g = _sellGroups[gi]; if (!g) return;
+  var ids = g.items.map(function (it) { return it.itemId; });
+  callBackend('availMark&itemIds=' + encodeURIComponent(ids.join(',')) + '&state=asked&user=' + encodeURIComponent(sellWho())).then(function (r) {
+    if (r && r.ok) { sellStamp(ids, 'Asked'); setTimeout(renderSellers, 400); sellMsg('Marked as asked. Press send in WhatsApp.'); } else sellMsg('Could not note it: ' + ((r && r.error) || 'no answer'), true);
+  }).catch(function () { sellMsg('Could not note it: no answer.', true); });
+}
+function sellerAvailable(id) {
+  callBackend('availMark&itemIds=' + encodeURIComponent(id) + '&state=available&user=' + encodeURIComponent(sellWho())).then(function (r) {
+    if (r && r.ok) { sellStamp([id], 'Available'); renderSellers(); sellMsg('Marked as still available.'); } else sellMsg('Failed: ' + ((r && r.error) || 'no answer'), true);
+  }).catch(function () { sellMsg('No answer from the server.', true); });
+}
+function sellerSold(id) {
+  var it = null; _sellers.forEach(function (x) { if (x.itemId === id) it = x; });
+  if (!it) return;
+  if (!confirm('Mark SOLD: ' + sellItemName(it) + '?\n\nIt is marked Sold on the stock list, the website and the portal (stays on the portal as SOLD for a while). Its product folder and lead form choice are removed now.')) return;
+  sellMsg('Marking sold\u2026');
+  callBackend('markSold&itemId=' + encodeURIComponent(id) + '&user=' + encodeURIComponent(sellWho())).then(function (r) {
+    var steps = (r && r.steps || []).join(' ');
+    if (r && r.ok) { _sellers = _sellers.filter(function (x) { return x.itemId !== id; }); renderSellers(); sellMsg('Sold. ' + steps); }
+    else sellMsg(((r && r.error) || 'No answer.') + ' ' + steps, true);
+  }).catch(function () { sellMsg('No answer from the server. Check the stock list before pressing SOLD again.', true); });
 }
 
 // ── Memory panel (notes Johan and Luanne have taught Jarvis) ──
