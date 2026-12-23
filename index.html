@@ -2305,6 +2305,7 @@ function handleCommand(text){
   // ── EMAIL (approve-before-send, inbox) ──
   if (handleEmailVoice(text)) return;
   if (handleCalendarVoice(text)) return;
+  if (socialPerfIntent(t)) { handleSocialPerf(text, t); return; }
 
   setOrbState('thinking');
   document.getElementById('responseBody').textContent = 'Thinking…';
@@ -3262,7 +3263,7 @@ function postRenderForm() {
   h += '<div id="postNote" style="margin-top:8px;font-size:0.74rem;"></div>';
   h += '<div style="margin-top:16px;display:flex;gap:10px;align-items:center;"><span id="postGoBox"></span><span id="postResetBox"></span></div>';
   h += '<div id="postStatus" style="margin-top:12px;font-size:0.78rem;"></div>';
-  c.innerHTML = h;
+  c.innerHTML = postTabsHtml('new') + h;
   document.getElementById('postText').value = st.caption || '';
   document.getElementById('postFb').checked = !!st.fb;
   document.getElementById('postIg').checked = !!st.ig;
@@ -3371,6 +3372,92 @@ function postSend() {
     st.busy = false;
     lockIds.forEach(function (id) { var e = document.getElementById(id); if (e) e.disabled = false; });
     postRenderStatus();
+  });
+}
+// ── SOCIAL PERFORMANCE (added 23 Dec 2026): the PERFORMANCE tab of the POST panel, and read out loud when Jarvis is asked ──
+// Read only. The numbers come from Meta through the server (getSocialInsights); nothing is posted or changed.
+var _perf = { data: null, busy: false, err: '', win: 'w7' };
+function postTabsHtml(active) {
+  var b = function (k, label) {
+    var on = active === k;
+    return '<button onclick="postShowTab(\'' + k + '\')" style="flex:1;padding:9px 6px;border-radius:8px;border:1px solid ' + (on ? '#00d4ff' : '#00d4ff44') + ';background:' + (on ? 'rgba(0,212,255,0.18)' : 'transparent') + ';color:' + (on ? '#00d4ff' : '#9ab') + ';font-weight:700;font-size:0.78rem;letter-spacing:1px;cursor:pointer;">' + label + '</button>';
+  };
+  return '<div style="display:flex;gap:8px;margin-bottom:14px;">' + b('new', 'NEW POST') + b('perf', 'PERFORMANCE') + '</div>';
+}
+function postShowTab(k) {
+  if (document.getElementById('postText') && _post) postCount();   // keep what was typed
+  if (k === 'perf') { perfOpen(false); return; }
+  if (!_post || postIsDone(_post.result)) _post = postNewState();
+  postRenderForm();
+}
+function perfFetch(refresh) {
+  _perf.busy = true;
+  return callBackend('getSocialInsights' + (refresh ? '&refresh=1' : '')).then(function (d) {
+    _perf.busy = false;
+    if (!d || d.error) { _perf.err = (d && d.error && d.error !== 'unauthorised') ? String(d.error) : 'Could not read the numbers. Try again.'; return null; }
+    _perf.data = d; _perf.err = ''; return d;
+  }).catch(function () { _perf.busy = false; _perf.err = 'No answer from the server. Try again.'; return null; });
+}
+function perfOpen(refresh) {
+  if (_perf.data && !refresh) { perfRender(); return; }
+  perfRender();
+  perfFetch(refresh).then(function () { perfRender(); });
+}
+function openPerfPanel() { document.getElementById('postPanelOverlay').style.display = 'flex'; perfRender(); }
+function perfSetWin(w) { _perf.win = w; perfRender(); }
+function perfSpeak() { var d = _perf.data; if (!d) return; speak(_perf.win === 'w30' ? d.summary30 : d.summary7); }
+function perfPlatformHtml(name, p, w) {
+  if (!p) return '';
+  var row = 'display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid #ffffff14;font-size:0.84rem;';
+  var h = '<div style="margin-top:14px;color:#00d4ff;font-size:0.8rem;font-weight:700;letter-spacing:1px;">' + adEsc(name.toUpperCase()) + (p.name ? ' <span style="color:#789;font-weight:400;">' + adEsc(p.name) + '</span>' : '') + '</div>';
+  if (p.followers != null) h += '<div style="' + row + '"><span style="color:#abc;">Followers</span><b style="color:#fff;">' + adEsc(String(p.followers).replace(/\B(?=(\d{3})+(?!\d))/g, ',')) + '</b></div>';
+  var win = (p.win && p.win[w]) || {};
+  (p.slots || []).forEach(function (s) {
+    var v = win[s.key];
+    h += '<div style="' + row + '"><span style="color:#abc;">' + adEsc(s.label.charAt(0).toUpperCase() + s.label.slice(1)) + '</span><b style="color:' + (v == null ? '#567' : '#fff') + ';">' + (v == null ? '\u2014' : adEsc(String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ','))) + '</b></div>';
+  });
+  var ps = p.posts && p.posts[w];
+  if (ps) {
+    h += '<div style="' + row + '"><span style="color:#abc;">Posts</span><b style="color:#fff;">' + ps.n + '</b></div>';
+    (ps.top || []).forEach(function (t, i) {
+      var label = adEsc(t.text || 'Picture post');
+      h += '<div style="margin-top:7px;font-size:0.78rem;color:#cde;"><span style="color:#789;">' + (i === 0 ? 'Best: ' : (i + 1) + '. ') + '</span>' +
+        (t.url && /^https:\/\//.test(t.url) ? '<a href="' + adEsc(t.url) + '" target="_blank" rel="noopener" style="color:#7fdcff;">' + label + '</a>' : label) +
+        '<div style="color:#789;font-size:0.72rem;">' + adEsc(t.detail || '') + '</div></div>';
+    });
+  }
+  return h;
+}
+function perfRender() {
+  var c = document.getElementById('postPanelContent'); if (!c) return;
+  var h = postTabsHtml('perf'), d = _perf.data, w = _perf.win;
+  if (_perf.busy && !d) { c.innerHTML = h + '<div style="color:#ffb74d;font-weight:700;">Reading Facebook and Instagram\u2026</div>'; return; }
+  if (!d) { c.innerHTML = h + '<div style="color:#ff8a80;">' + adEsc(_perf.err || 'No numbers yet.') + '</div><div style="margin-top:10px;">' + adBtn('TRY AGAIN', 'perfOpen(true)', 'go') + '</div>'; return; }
+  if (!d.configured) { c.innerHTML = h + '<div style="color:#ffb74d;">' + adEsc(d.summary7 || 'Social media is not connected yet.') + '</div>'; return; }
+  var seg = function (k, label) { var on = w === k; return '<button onclick="perfSetWin(\'' + k + '\')" style="padding:6px 14px;border-radius:6px;border:1px solid ' + (on ? '#00d4ff' : '#ffffff33') + ';background:' + (on ? '#00d4ff' : 'transparent') + ';color:' + (on ? '#000' : '#cde') + ';font-weight:700;font-size:0.74rem;cursor:pointer;">' + label + '</button>'; };
+  h += '<div style="display:flex;gap:8px;align-items:center;">' + seg('w7', 'LAST 7 DAYS') + seg('w30', 'LAST 30 DAYS') + '</div>';
+  if (d.problem === 'token') h += '<div style="margin-top:12px;color:#ff8a80;font-size:0.82rem;"><b>The Meta login has expired or changed.</b> The connection has to be renewed (make a new token and run metaSetup).</div>';
+  else if (d.problem === 'permission') h += '<div style="margin-top:12px;color:#ffb74d;font-size:0.82rem;"><b>Meta has not allowed insights yet.</b> Add read_insights and instagram_manage_insights in the Meta app, make a new token and run metaSetup. Followers and posts below still work.</div>';
+  h += perfPlatformHtml('Facebook', d.fb, w) + perfPlatformHtml('Instagram', d.ig, w);
+  (d.notes || []).forEach(function (n) { h += '<div style="margin-top:8px;color:#789;font-size:0.72rem;">' + adEsc(n) + '</div>'; });
+  h += '<div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap;">' + adBtn('\uD83D\uDD0A READ IT OUT', 'perfSpeak()', 'go') + adBtn('REFRESH', 'perfOpen(true)', 'plain') + '</div>';
+  h += '<div style="margin-top:8px;color:#567;font-size:0.7rem;">Read only. Numbers as of ' + adEsc(d.generatedAt || '') + (d.cached ? ' (kept for 30 minutes, REFRESH asks Meta again)' : '') + '.</div>';
+  c.innerHTML = h;
+}
+function socialPerfIntent(t) {
+  return /(facebook|instagram|insta\b|social|\bpage\b)/.test(t) &&
+         /(perform|insight|statistic|stats\b|reach|engagement|how (is|are|did|have|has).*(doing|going|done|performing)|results|numbers)/.test(t) &&
+         !/^(post|write|draft|create|make)\b/.test(t) &&
+         !/contractor|lead|stock|portal|website|valuation|buyer/.test(t);
+}
+function handleSocialPerf(text, t) {
+  setOrbState('thinking');
+  document.getElementById('responseBody').textContent = 'Checking Facebook and Instagram\u2026';
+  _perf.win = /month|30/.test(t) ? 'w30' : 'w7';
+  perfFetch(false).then(function (d) {
+    if (!d) { respond('I could not read the social media numbers right now, ' + jarvisUserTitle + '. ' + (_perf.err || ''), text); return; }
+    openPerfPanel();
+    respond(_perf.win === 'w30' ? d.summary30 : d.summary7, text);
   });
 }
 // ── website: the ad is also put on the IVA website when the price is confirmed (once only; a retry and a remove button) ──
@@ -4075,7 +4162,7 @@ function copyDiagnostics() {
 <div id="postPanelOverlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.85);z-index:9999;align-items:flex-start;justify-content:center;overflow-y:auto;padding:20px 0;">
   <div style="background:#1a1a2e;border:1px solid #00d4ff44;border-radius:16px;padding:24px;width:94%;max-width:480px;margin:auto;">
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">
-      <span style="color:#00d4ff;font-size:1.1rem;font-weight:700;letter-spacing:1px;">📣 NEW POST</span>
+      <span style="color:#00d4ff;font-size:1.1rem;font-weight:700;letter-spacing:1px;">📣 SOCIAL MEDIA</span>
       <button onclick="closePostPanel()" style="background:none;border:none;color:#aaa;font-size:1.4rem;cursor:pointer;line-height:1;">✕</button>
     </div>
     <div id="postPanelContent"></div>
