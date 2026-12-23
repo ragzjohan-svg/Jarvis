@@ -4283,6 +4283,13 @@ function copyDiagnostics() {
         <div style="margin-top:14px;font-size:0.74rem;color:#94a3b8;">Photos added to an item after it went on the site, or after the limit was raised, are picked up here.</div>
         <button id="webPhotoBtn" onclick="webRefreshPhotos(0,0)" style="margin-top:6px;background:none;border:1px solid #d4af37;color:#d4af37;border-radius:8px;padding:8px 14px;font-size:0.76rem;font-weight:700;cursor:pointer;">REFRESH PHOTOS</button>
       </div>
+      <div style="margin-top:16px;padding-top:12px;border-top:1px solid #ffffff22;">
+        <div style="font-family:'Orbitron',sans-serif;font-size:0.72rem;color:#d4af37;letter-spacing:2px;margin-bottom:6px;">OLD STOCK TO THE CONTRACTOR PORTAL</div>
+        <div style="font-size:0.74rem;color:#94a3b8;margin-bottom:8px;">Items with a confirmed final price that were never sent to the portal. Each is loaded like a new one: commission line, poster as the first photo, the gallery link in the ad, a product folder and a lead form choice. The portal site must be OFFLINE.</div>
+        <button id="oldStockCheckBtn" onclick="oldStockLoad()" style="background:#d4af37;border:none;color:#1a1400;border-radius:8px;padding:9px 16px;font-size:0.8rem;font-weight:800;letter-spacing:1px;cursor:pointer;">CHECK OLD STOCK</button>
+        <div id="oldStockMsg" style="min-height:16px;margin-top:8px;font-size:0.78rem;color:#94a3b8;"></div>
+        <div id="oldStockBox" style="margin-top:6px;"></div>
+      </div>
     </div>
   </div>
 </div>
@@ -5972,6 +5979,95 @@ function webBackfillApply() {
       res.results.forEach(function (x) { if (x.ok) done++; else failed.push(x.itemId + ': ' + x.error); });
       next();
     }).catch(function () { webMsg('No answer from the server. ' + done + ' were put on; check the list and try again.', true); if (btn) btn.disabled = false; });
+  })();
+}
+
+// ── OLD STOCK TO THE CONTRACTOR PORTAL (23 Dec 2026) ──
+// Items with a confirmed final price that never went to the portal. The poster is built here, one item at a time; the server
+// writes the Products row, the product folder and the lead form choice. Only while the portal site is OFFLINE. Safe to stop and restart.
+var _oldStock = [], _oldStockBusy = false, _oldStockStop = false;
+function oldStockMsg(t, bad) { var m = document.getElementById('oldStockMsg'); if (m) { m.style.color = bad ? '#ff8a80' : '#94a3b8'; m.textContent = t || ''; } }
+function oldStockLoad() {
+  var box = document.getElementById('oldStockBox'), b = document.getElementById('oldStockCheckBtn');
+  box.innerHTML = '<div style="color:#64748b;padding:8px;">Checking the stock, the website prices and the portal\u2026 this can take half a minute.</div>';
+  b.disabled = true; oldStockMsg('');
+  callBackend('oldStockPreview').then(function (r) {
+    b.disabled = false;
+    if (!r || !r.ok) { box.innerHTML = '<div style="color:#ff6666;padding:8px;">Could not check: ' + escHtml((r && r.error) || 'no answer') + '</div>'; return; }
+    _oldStock = r.items || [];
+    var h = '<div style="color:' + (r.site === 'offline' ? '#00e676' : '#ffb74d') + ';font-size:0.76rem;margin-bottom:6px;font-weight:700;">Portal site: ' + (r.site === 'offline' ? 'OFFLINE (loading is allowed)' : 'LIVE. Take it OFFLINE first (SITE button). Loading is refused while it is live.') + '</div>';
+    if (!_oldStock.length) h += '<div style="color:#00e676;padding:8px;">Nothing is waiting: every item with a confirmed price is already on the portal.</div>';
+    else {
+      h += '<div style="color:#94a3b8;font-size:0.74rem;margin-bottom:6px;">' + _oldStock.length + ' item(s) ready. Commission line: <b>R ' + escHtml(String(r.commission)) + '</b> on every one. Nothing changes until you press the button.</div>';
+      h += _oldStock.map(function (x, i) {
+        return '<div style="display:flex;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid #ffffff14;"><input type="checkbox" id="oldCk' + i + '" checked style="width:18px;height:18px;">' +
+          '<div style="flex:1;min-width:0;"><div style="color:#fff;font-size:0.82rem;font-weight:700;">' + escHtml(x.headline) + '</div>' +
+          '<div id="oldSt' + i + '" style="color:#64748b;font-size:0.68rem;">' + escHtml(x.itemId) + ' \u00B7 R' + escHtml(adFmt(x.price)) + ' ' + escHtml(x.vat) + ' \u00B7 ' + x.photoCount + ' photos</div></div></div>';
+      }).join('');
+      h += '<button id="oldStockGoBtn" onclick="oldStockRun()" style="margin-top:10px;background:#00e676;border:none;color:#04210f;border-radius:8px;padding:10px 18px;font-size:0.8rem;font-weight:800;letter-spacing:1px;cursor:pointer;">SEND TICKED TO PORTAL</button> ' +
+        '<button id="oldStockStopBtn" onclick="_oldStockStop=true;" style="display:none;margin-top:10px;background:none;border:1px solid #ff8a80;color:#ff8a80;border-radius:8px;padding:9px 14px;font-size:0.76rem;font-weight:700;cursor:pointer;">STOP AFTER THIS ONE</button>';
+    }
+    if (r.skipped && r.skipped.length) {
+      h += '<div style="margin-top:12px;color:#ffb74d;font-size:0.74rem;font-weight:700;">Not loaded (' + (r.skippedTotal || r.skipped.length) + '):</div>' +
+        r.skipped.map(function (x) { return '<div style="color:#94a3b8;font-size:0.7rem;padding:2px 0;">' + escHtml(x.title) + ' \u00B7 ' + escHtml(x.itemId) + ' \u2014 ' + escHtml(x.reason) + '</div>'; }).join('');
+    }
+    box.innerHTML = h;
+  }).catch(function () { b.disabled = false; box.innerHTML = '<div style="color:#ff6666;padding:8px;">No answer from the server. Try again.</div>'; });
+}
+// The poster for one item: first photos in the best order, the real photo count on the label, the final price
+function oldStockPoster(x) {
+  return callBackend('getAdMedia&itemId=' + encodeURIComponent(x.itemId)).then(function (m) {
+    if (!m || !m.ok || !m.photoIds || !m.photoIds.length) throw new Error('no photos' + (m && m.error ? ' (' + m.error + ')' : ''));
+    var ids = m.photoIds.slice(0, 8), got = new Array(ids.length), q = ids.map(function (id, k) { return { id: id, k: k }; });
+    function worker() {
+      var j = q.shift(); if (!j) return Promise.resolve();
+      return callBackend('getAdPhoto&fileId=' + encodeURIComponent(j.id) + '&w=1100').then(function (r) {
+        if (!r || !r.ok) throw new Error('photo'); return adLoadImg('data:' + (r.mime || 'image/jpeg') + ';base64,' + r.b64);
+      }).then(function (img) { got[j.k] = img; }).catch(function () {}).then(worker);
+    }
+    return Promise.all([worker(), worker(), worker(), Promise.all([adLogo(), adFontsReady()])]).then(function (rr) {
+      var imgs = got.filter(function (g) { return g; });
+      if (!imgs.length) throw new Error('photos could not be loaded');
+      try { var ord = IvaGif.pickOrder(imgs); imgs.sort(function (a, b) { return ord.indexOf(a) - ord.indexOf(b); }); } catch (e) {}
+      var total = Math.max(x.photoCount || 0, m.photoIds.length, imgs.length);
+      while (imgs.length < total && imgs.length < 40) imgs.push(imgs[0]);   // only the count matters for "VIEW ALL N PHOTOS"
+      var c = IvaGif.collage2({ photos: imgs, logo: rr[3][0], size: 1080, title: m.title, category: m.category, price: 'R' + adFmt(x.price),
+        vat: adVat(String(x.vat || '').toUpperCase()), kms: adKmsLabel(m), province: String(m.province || '').toUpperCase(), phones: IVA_PHONES });
+      return new Promise(function (res, rej) { c.toBlob(function (b) { b ? res(b) : rej(new Error('poster')); }, 'image/jpeg', 0.9); });
+    });
+  }).then(adBlobToB64);
+}
+function oldStockRun() {
+  if (_oldStockBusy) return;
+  var todo = [];
+  _oldStock.forEach(function (x, i) { var ck = document.getElementById('oldCk' + i); if (ck && ck.checked) todo.push(i); });
+  if (!todo.length) { oldStockMsg('Nothing is ticked.', true); return; }
+  if (!confirm('Load ' + todo.length + ' item(s) onto the contractor portal?\n\nThe portal site must be OFFLINE. Each one gets the commission line, its poster, a product folder and a lead form choice.')) return;
+  var who = (typeof jarvisUserName !== 'undefined' && (jarvisUserName === 'Johan' || jarvisUserName === 'Luanne')) ? jarvisUserName : '';
+  _oldStockBusy = true; _oldStockStop = false;
+  var go = document.getElementById('oldStockGoBtn'), stop = document.getElementById('oldStockStopBtn'); if (go) go.disabled = true; if (stop) stop.style.display = '';
+  var done = 0, failed = [], warn = [];
+  function fin(msg, bad) { _oldStockBusy = false; if (go) go.disabled = false; if (stop) stop.style.display = 'none'; oldStockMsg(msg, bad); }
+  (function next() {
+    if (!todo.length || _oldStockStop) {
+      fin(done + ' loaded' + (failed.length ? ', ' + failed.length + ' failed: ' + failed.slice(0, 3).join('; ') : '') + (warn.length ? '. Check: ' + warn.slice(0, 3).join('; ') : '') + (_oldStockStop ? ' (stopped)' : '') + '. Now bring the portal site back ONLINE (SITE button).', failed.length > 0);
+      return;
+    }
+    var i = todo.shift(), x = _oldStock[i], st = document.getElementById('oldSt' + i);
+    oldStockMsg('Loading ' + (done + failed.length + 1) + ' of ' + (done + failed.length + todo.length + 1) + ': ' + x.headline + '\u2026');
+    if (st) st.style.color = '#00d4ff';
+    oldStockPoster(x).then(function (b64) {
+      return fetch(JARVIS_BACKEND, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'oldStockApply', itemId: x.itemId, galleryUrl: adGalleryLink(x.itemId), poster: b64, user: who, token: jarvisToken }) });
+    }).then(function (r) { return r.json(); }).then(function (res) {
+      if (res && res.authRequired) { jarvisAuthExpired(); fin('Your session expired. Enter your PIN and press the button again: finished items are not repeated.', true); return 'stop'; }
+      if (res && res.siteLive) { fin(done + ' loaded. ' + res.error, true); return 'stop'; }
+      if (!res || !res.ok) { failed.push(x.itemId + ': ' + ((res && res.error) || 'no answer')); if (st) { st.style.color = '#ff8a80'; st.textContent += ' \u2014 FAILED: ' + ((res && res.error) || ''); } return; }
+      done++; if (st) { st.style.color = '#00e676'; st.textContent += res.alreadySent ? ' \u2014 already sent' : ' \u2014 LOADED'; }
+      if (res.formOk === false) warn.push(x.itemId + ' lead form: ' + (res.formText || 'not added'));
+    }).catch(function (e) {
+      failed.push(x.itemId + ': ' + String(e && e.message || 'no answer').substring(0, 60)); if (st) st.style.color = '#ff8a80';
+    }).then(function (flag) { if (flag === 'stop') return; setTimeout(next, 300); });
   })();
 }
 
