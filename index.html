@@ -2370,7 +2370,9 @@ function handleCommand(text){
   }
 
   // ── STOCK QUERY ENGINE — all stock questions answered directly from sheet ──
-  var isStockQuery = /stock|intake|vehicle|machinery|listing|listings/.test(t) ||
+  // (a make or a type of unit, such as "the Volvos" or "any tippers", also goes here: the sheet answers it, never the AI)
+  var makeOrType = /\b(scania|volvo|volvos|mercedes|hino|isuzu|man|daf|iveco|fuso|toyota|komatsu|caterpillar|cat|jcb|hyster|bobcat|nissan|ford|tata)\b|\b(trucks?|trailers?|tippers?|excavators?|loaders?|graders?|dozers?|cranes?|forklifts?|tractors?|bakkies?)\b/.test(t) && !/lead|client|contractor|buyer|valuation|price|worth|diagnos|usage|calendar|email|financ/.test(t);
+  var isStockQuery = /stock|intake|vehicle|machinery|listing|listings/.test(t) || makeOrType ||
                      (/product|item|loaded|uploaded/.test(t) && !/lead|client|contractor/.test(t));
   if (isStockQuery) {
     callBackend('getStock').then(function(data) {
@@ -2475,8 +2477,8 @@ function handleCommand(text){
       var items = stockData.items||[];
       var newItems = items.filter(function(i){ var s=i.status.toLowerCase(); return s==='new'||s==='pending review'; }); // 'reviewed' and 'sold' excluded
       sys += 'STOCK INTAKE: total='+stockData.total+' pending_review='+newItems.length+'\n';
-      sys += 'ITEMS (newest first — seller | make | model | category | status | date):\n';
-      sys += items.map(function(i){
+      sys += 'ITEMS (newest first — seller | make | model | category | status | date)' + (items.length>80 ? ', only the newest 80 of '+items.length+' are shown here' : '') + ':\n';
+      sys += items.slice(0,80).map(function(i){
         return '- '+i.seller+' | '+i.year+' '+i.make+' '+i.model+' | '+i.category+' | '+i.status+' | '+i.timestamp;
       }).join('\n')+'\n\n';
     }
