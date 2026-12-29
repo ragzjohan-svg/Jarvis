@@ -390,7 +390,7 @@
     <div class="h-title">JARVIS</div>
     <div class="h-sub">/// IVA BUSINESS ASSISTANT</div>
   </div>
-  <div class="h-dot" title="Systems online"></div>
+  <div class="h-dot" id="usageDot" title="Systems online" onclick="usageOpen()" style="cursor:pointer;width:12px;height:12px;"></div>
 </header>
 
 <main>
@@ -960,6 +960,7 @@ function checkPin() {
     if (res && res.ok && res.token) {
       jarvisToken = res.token;          // kept in memory only: reload = PIN again
       preloadData();                    // load leads / contractors / directory now that we have a token
+      usageStart();                     // header light: how much of the free daily allowance is used
       errEl.textContent = '';
       document.getElementById('pinInput').value = '';
       document.getElementById('pinOverlay').style.display = 'none';
@@ -2323,6 +2324,7 @@ function handleCommand(text){
 
   // ── MEMORY (remember / forget / what do you remember) ──
   if (handleMemoryVoice(text)) return;
+  if (usageIntent(t)) { handleUsage(text); return; }
 
   // ── EMAIL (approve-before-send, inbox) ──
   if (handleEmailVoice(text)) return;
@@ -2401,7 +2403,7 @@ function handleCommand(text){
   var needsContractors = /contractor|agent|ic.?code|iva\d|who submitted|performance|how many/.test(t);
   var needsFinancials  = /financial|finance|money|income|expense|bank|balance|spend/.test(t);
   var needsOverview    = /overview|briefing|summary|how are we|what.s happening|how.s business/.test(t);
-  var needsStock       = /stock|intake|vehicle|machinery|item|loaded|listing|listings/.test(t);
+  var needsStock       = /stock|intake|vehicle|machinery|item|loaded|listing|listings|truck|trailer|tipper|tractor|excavator|loader|bakkie|grader|dozer|crane|forklift|\bads?\b|available|\bsold\b|volvo|scania|hino|isuzu|mercedes|\bman\b|\bdaf\b|iveco|fuso|\bud\b|toyota|komatsu|caterpillar|\bcat\b|\bjcb\b|\bbell\b|hyster|\bford\b|nissan|\btata\b/.test(t);
   var needsPending     = /pending product|product.*load|load.*product|product queue|products waiting|how many product|anything to load|emails? to load/.test(t);
 
   var fetches = [
@@ -2430,7 +2432,7 @@ function handleCommand(text){
       'You are intelligent, sharp and proactive — give insights, analysis and recommendations freely. '+
       'You cannot send an email directly from this chat. Emails are drafted and approved by Johan in a separate step. If a request to email something reaches you here, never say it has been sent or scheduled: tell Johan in one sentence to say it again as for example "email me the overview tomorrow at 8". '+
       'You CANNOT send WhatsApp messages or make calls — if asked, say so in one sentence then move on. '+
-      'ACCURACY RULES: Use ONLY names, numbers and dates that appear in the data below. Never invent, guess or fill in a name. If the answer is not in the data, say you do not have it. '+
+      'ACCURACY RULES: Use ONLY names, numbers and dates that appear in the data or the notes in this message. Never invent, guess or fill in a name. If the answer is not there, say you do not have it. For how IVA works, follow IVA KNOWLEDGE and TEAM MEMORY when they are shown. '+
       'A CONTRACTOR is the person who sent in a lead; a CLIENT is the customer of that lead. Never mix them up or use one in place of the other. '+
       'Today: '+new Date().toDateString()+'.\n\n';
 
@@ -2491,8 +2493,8 @@ function handleCommand(text){
 
     // ── CONVERSATION HISTORY — last 8 exchanges ──
     if(conversationHistory.length>0){
-      sys += 'CHAT HISTORY:\n'+
-        conversationHistory.slice(-8).map(m=>(m.role==='user'?'Johan: ':'Jarvis: ')+m.text).join('\n')+'\n\n';
+      sys += 'CHAT HISTORY (last 12 messages, oldest first):\n'+
+        conversationHistory.slice(-12).map(m=>(m.role==='user'?'Johan: ':'Jarvis: ')+String(m.text||'').substring(0,350)).join('\n')+'\n\n';
     }
 
     // ── DATA AVAILABILITY NOTE ──
@@ -2504,7 +2506,7 @@ function handleCommand(text){
     // ── THE ACTUAL REQUEST ──
     sys += 'Johan says: "'+text+'"\n\n'+
       'Reply as Jarvis. If Johan gives a short answer like yes/no/more, respond in context of the last thing discussed. '+
-      'Answer only what was asked. Do not add follow-up questions or suggestions unless Johan asks for them.';
+      'Answer what was asked first. Add one short extra point only when it clearly matters (a risk, something overdue, a number that looks wrong). Do not ask follow-up questions.';
 
     // Capture data in closure for fallback use
     var capturedLeads = leadsData, capturedCt = ctData, capturedFin = finData, capturedStock = stockData, capturedPending = pendingData;
@@ -3644,6 +3646,94 @@ function vidPollLoop(st) {
     return vidPollLoop(st);
   });
 }
+// ── USAGE LIGHT (added 29 Dec 2026) ──────────────────────────────────────────
+// The dot in the header shows the free-allowance light (green / amber / red). Tap it for today's numbers.
+// Say or type "usage" to hear it. Numbers come from the server (action getUsage).
+var _usage = null, _usageTimer = null;
+var USAGE_COLORS = { GREEN: '#00e676', AMBER: '#ffb300', RED: '#ff3d3d' };
+
+function usageIntent(t) { return /\busage\b|traffic light|allowance|how close (are we )?to (the )?(limit|quota)|are we near (the )?(limit|quota)/.test(String(t || '')); }
+
+function usageApply(r) {
+  var dot = document.getElementById('usageDot');
+  if (!dot) return;
+  if (!r || !r.ok) { dot.style.background = '#888'; dot.style.boxShadow = 'none'; dot.title = 'Usage: not known right now'; return; }
+  var c = USAGE_COLORS[r.light] || '#888';
+  dot.style.background = c; dot.style.boxShadow = '0 0 8px ' + c;
+  dot.title = 'Usage ' + r.light.toLowerCase() + ' (' + r.pct + '% ' + r.worst + '). Tap for details.';
+}
+
+function usageFetch() {
+  return callBackend('getUsage').then(function (r) {
+    if (r && r.ok) { _usage = r; }
+    usageApply(r);
+    return r;
+  }).catch(function () { usageApply(null); return null; });
+}
+
+function usageStart() {
+  usageFetch();
+  if (_usageTimer) clearInterval(_usageTimer);
+  _usageTimer = setInterval(function () { if (jarvisToken) usageFetch(); }, 10 * 60 * 1000);
+}
+
+function usageBar(i) {
+  var c = USAGE_COLORS[i.light] || '#888', w = Math.max(2, Math.min(100, i.pct));
+  var amt = i.name === 'Emails' ? (i.used + ' of ' + i.limit + ' used') : (i.used + (i.unit ? ' ' + i.unit : '') + ' of ' + i.limit + (i.unit ? ' ' + i.unit : ''));
+  return '<div style="margin:10px 0;"><div style="display:flex;justify-content:space-between;font-size:0.78rem;"><span>' + adEsc(i.name) + '</span><span style="color:' + c + ';font-weight:700;">' + i.pct + '%</span></div>' +
+    '<div style="height:6px;background:#ffffff1a;border-radius:3px;margin-top:4px;"><div style="height:6px;width:' + w + '%;background:' + c + ';border-radius:3px;"></div></div>' +
+    '<div style="font-size:0.68rem;color:#9aa3b2;margin-top:3px;">' + adEsc(amt) + '</div></div>';
+}
+
+function usageHtml(r) {
+  if (!r || !r.ok) return '<div style="padding:14px;">Usage could not be read right now. Try again in a minute.</div>';
+  var c = USAGE_COLORS[r.light] || '#888';
+  var h = '<div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;"><div style="width:16px;height:16px;border-radius:50%;background:' + c + ';box-shadow:0 0 10px ' + c + ';"></div>' +
+    '<div style="font-family:Orbitron,sans-serif;letter-spacing:2px;font-size:1rem;color:' + c + ';">' + adEsc(r.light) + '</div></div>';
+  h += '<div style="font-size:0.74rem;color:#9aa3b2;">Green under 50%, amber 50 to 80%, red over 80% of the free daily allowance.</div>';
+  h += (r.items || []).map(usageBar).join('');
+  h += '<div style="font-size:0.78rem;margin-top:10px;line-height:1.5;"><b>Today:</b> ' + r.today.runs + ' requests, ' + r.today.minutes + ' min run time, ' + r.today.errors + ' failed' + (r.today.slow ? ', ' + r.today.slow + ' slow' : '') + '.<br>' +
+    '<b>This month:</b> ' + r.month.runs + ' requests over ' + r.month.days + ' days, ' + r.month.minutes + ' min' + (r.month.errors ? ', ' + r.month.errors + ' failed' : '') +
+    (r.month.busiest ? '. Busiest day ' + adEsc(String(r.month.busiest).replace(/^(\d{4})(\d{2})(\d{2})$/, '$3/$2')) + ' with ' + r.month.busiestMinutes + ' min' : '') + '.</div>';
+  if (r.systems && r.systems.length) {
+    h += '<div style="font-size:0.72rem;color:#9aa3b2;margin-top:8px;">' + r.systems.map(function (s) { return adEsc(s.name) + ' ' + s.runs + ' runs, ' + s.minutes + ' min' + (s.errors ? ', ' + s.errors + ' failed' : ''); }).join(' &middot; ') + '</div>';
+  }
+  h += '<div style="font-size:0.68rem;color:#7d8696;margin-top:10px;line-height:1.4;">' + adEsc(r.note || '') + '</div>';
+  return h;
+}
+
+function usageOpen() {
+  var o = document.getElementById('usageOverlay');
+  if (!o) {
+    o = document.createElement('div'); o.id = 'usageOverlay';
+    o.style.cssText = 'position:fixed;inset:0;z-index:9500;background:rgba(0,0,0,0.78);display:none;align-items:center;justify-content:center;padding:16px;';
+    o.innerHTML = '<div style="background:#0b1020;border:1px solid #d4af3766;border-radius:12px;max-width:420px;width:100%;max-height:88vh;overflow:auto;padding:16px;color:#e8eaf0;font-family:Rajdhani,sans-serif;">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><div style="font-family:Orbitron,sans-serif;letter-spacing:3px;color:#d4af37;font-size:0.85rem;">USAGE</div>' +
+      '<button onclick="usageClose()" style="background:none;border:none;color:#aaa;font-size:1.4rem;cursor:pointer;line-height:1;">&#10005;</button></div>' +
+      '<div id="usageBody"></div><div style="margin-top:12px;display:flex;gap:8px;">' + adBtn('REFRESH', 'usageRefresh()', 'plain') + '</div></div>';
+    document.body.appendChild(o);
+  }
+  o.style.display = 'flex';
+  document.getElementById('usageBody').innerHTML = _usage ? usageHtml(_usage) : '<div style="padding:14px;">Reading usage&hellip;</div>';
+  usageRefresh();
+}
+function usageClose() { var o = document.getElementById('usageOverlay'); if (o) o.style.display = 'none'; }
+function usageRefresh() {
+  usageFetch().then(function (r) {
+    var b = document.getElementById('usageBody'), o = document.getElementById('usageOverlay');
+    if (b && o && o.style.display !== 'none') b.innerHTML = usageHtml(r || _usage);
+  });
+}
+function handleUsage(text) {
+  setOrbState('thinking');
+  document.getElementById('responseBody').textContent = 'Checking usage\u2026';
+  usageFetch().then(function (r) {
+    if (!r || !r.ok) { respond('I could not read the usage right now, ' + jarvisUserTitle + '.', text); return; }
+    usageOpen();
+    respond(r.spoken, text);
+  });
+}
+
 // ── SOCIAL PERFORMANCE (added 23 Dec 2026): the PERFORMANCE tab of the POST panel, and read out loud when Jarvis is asked ──
 // Read only. The numbers come from Meta through the server (getSocialInsights); nothing is posted or changed.
 var _perf = { data: null, busy: false, err: '', win: 'w7' };
