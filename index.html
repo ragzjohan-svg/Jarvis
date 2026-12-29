@@ -3681,7 +3681,7 @@ function usageStart() {
 
 function usageBar(i) {
   var c = USAGE_COLORS[i.light] || '#888', w = Math.max(2, Math.min(100, i.pct));
-  var amt = i.name === 'Emails' ? (i.used + ' of ' + i.limit + ' used') : (i.used + (i.unit ? ' ' + i.unit : '') + ' of ' + i.limit + (i.unit ? ' ' + i.unit : ''));
+  var amt = i.name === 'Emails' ? (i.used + ' of ' + i.limit + ' used') : (i.used + (i.unit ? ' ' + i.unit : '') + ' of ' + i.limit + (i.unit ? ' ' + i.unit : '')) + (i.partial ? ' (Jarvis only so far)' : '');
   return '<div style="margin:10px 0;"><div style="display:flex;justify-content:space-between;font-size:0.78rem;"><span>' + adEsc(i.name) + '</span><span style="color:' + c + ';font-weight:700;">' + i.pct + '%</span></div>' +
     '<div style="height:6px;background:#ffffff1a;border-radius:3px;margin-top:4px;"><div style="height:6px;width:' + w + '%;background:' + c + ';border-radius:3px;"></div></div>' +
     '<div style="font-size:0.68rem;color:#9aa3b2;margin-top:3px;">' + adEsc(amt) + '</div></div>';
@@ -3694,11 +3694,13 @@ function usageHtml(r) {
     '<div style="font-family:Orbitron,sans-serif;letter-spacing:2px;font-size:1rem;color:' + c + ';">' + adEsc(r.light) + '</div></div>';
   h += '<div style="font-size:0.74rem;color:#9aa3b2;">Green under 50%, amber 50 to 80%, red over 80% of the free daily allowance.</div>';
   h += (r.items || []).map(usageBar).join('');
-  h += '<div style="font-size:0.78rem;margin-top:10px;line-height:1.5;"><b>Today:</b> ' + r.today.runs + ' requests, ' + r.today.minutes + ' min run time, ' + r.today.errors + ' failed' + (r.today.slow ? ', ' + r.today.slow + ' slow' : '') + '.<br>' +
-    '<b>This month:</b> ' + r.month.runs + ' requests over ' + r.month.days + ' days, ' + r.month.minutes + ' min' + (r.month.errors ? ', ' + r.month.errors + ' failed' : '') +
-    (r.month.busiest ? '. Busiest day ' + adEsc(String(r.month.busiest).replace(/^(\d{4})(\d{2})(\d{2})$/, '$3/$2')) + ' with ' + r.month.busiestMinutes + ' min' : '') + '.</div>';
-  if (r.systems && r.systems.length) {
-    h += '<div style="font-size:0.72rem;color:#9aa3b2;margin-top:8px;">' + r.systems.map(function (s) { return adEsc(s.name) + ' ' + s.runs + ' runs, ' + s.minutes + ' min' + (s.errors ? ', ' + s.errors + ' failed' : ''); }).join(' &middot; ') + '</div>';
+  var t = r.today || {}, m = r.month || {};
+  h += '<div style="font-size:0.78rem;margin-top:10px;line-height:1.5;"><b>Timers today:</b> ' + (t.timerRuns || 0) + ' runs, ' + (t.timerMinutes || 0) + ' min' + (t.timerErrors ? ', ' + t.timerErrors + ' failed' : '') + ' (Jarvis timers only so far).<br>' +
+    '<b>Web requests today:</b> ' + (t.runs || 0) + (t.errors ? ', ' + t.errors + ' failed' : '') + (t.slow ? ', ' + t.slow + ' slow' : '') + ' (no daily time limit).<br>' +
+    '<b>This month:</b> ' + (m.timerMinutes || 0) + ' timer min in ' + (m.timerRuns || 0) + ' runs, ' + (m.runs || 0) + ' web requests' + ((m.errors || 0) + (m.timerErrors || 0) ? ', ' + ((m.errors || 0) + (m.timerErrors || 0)) + ' failed' : '') +
+    (m.busiest ? '. Busiest timer day ' + adEsc(String(m.busiest).replace(/^(\d{4})(\d{2})(\d{2})$/, '$3/$2')) + ' with ' + (m.busiestTimerMinutes || 0) + ' min' : '') + '.</div>';
+  if (r.timers && r.timers.length) {
+    h += '<div style="font-size:0.72rem;color:#9aa3b2;margin-top:8px;">Timers: ' + r.timers.map(function (s) { return adEsc(s.name) + ' ' + s.runs + ' runs, ' + s.minutes + ' min' + (s.errors ? ', ' + s.errors + ' failed' : ''); }).join(' &middot; ') + '</div>';
   }
   h += '<div style="font-size:0.68rem;color:#7d8696;margin-top:10px;line-height:1.4;">' + adEsc(r.note || '') + '</div>';
   return h;
