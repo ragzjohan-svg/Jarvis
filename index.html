@@ -1037,6 +1037,23 @@ function askGemini(prompt) {
   });
 }
 
+// A lead flagged BLOCK THIS PERSON (or already Blocked) is never shown by Jarvis: not in lists, not counted as new.
+// The server hides them too; this is the second layer, for an older stored copy or an older backend.
+function leadIsBlocked(l) {
+  var s = String((l && l.status) || '').toLowerCase().trim();
+  return s === 'block this person' || s === 'blocked';
+}
+function jarvisDropBlockedLeads(data) {
+  if (!data || data.error || !data.leads || !data.leads.length) return data;
+  var keep = data.leads.filter(function(l) { return !leadIsBlocked(l); });
+  var n = data.leads.length - keep.length;
+  if (!n) return data;
+  data.leads = keep;
+  data.total = Math.max(0, (Number(data.total) || keep.length + n) - n);
+  data.blockedHidden = n;
+  return data;
+}
+
 function callBackend(action, attempt) {
   attempt = attempt || 1;
   return new Promise(function(resolve, reject) {
@@ -1056,6 +1073,7 @@ function callBackend(action, attempt) {
     window[cbName] = function(data) {
       clearTimeout(timer); delete window[cbName]; script.remove();
       if (data && data.authRequired) jarvisAuthExpired();
+      if (actionName === 'getLeads') data = jarvisDropBlockedLeads(data);
       resolve(data);
     };
     script.onerror = function() {
@@ -2287,6 +2305,10 @@ function leadAnswersSelfTest() {
   var r4 = answerLeadsDirect({status:'new', period:'yesterday'}, data, now).display;
   if (!/^No new leads yesterday/.test(r4)) bad.push('empty');
   if (leadListIntent('which contractor is best') !== null) bad.push('intent');
+  var bd = jarvisDropBlockedLeads({ total: 4, leads: [{ clientName:'X1', status:'New' }, { clientName:'X2', status:'BLOCK THIS PERSON' }, { clientName:'X3', status:'Blocked' }, { clientName:'X4', status:'Contacted' }] });
+  if (bd.leads.length !== 2 || bd.total !== 2 || bd.blockedHidden !== 2 || bd.leads.some(function(l) { return l.clientName === 'X2' || l.clientName === 'X3'; })) bad.push('blocked filter');
+  var bn = jarvisDropBlockedLeads({ total: 1, leads: [{ clientName:'Y1', status:'New' }] });
+  if (bn.leads.length !== 1 || bn.total !== 1 || bn.blockedHidden) bad.push('blocked filter keeps normal leads');
   return bad;
 }
 
@@ -3242,6 +3264,7 @@ function openPostPanel() {
 }
 function closePostPanel() {
   var t = document.getElementById('postText'); if (t && _post) _post.caption = t.value;
+  vidKeep();
   document.getElementById('postPanelOverlay').style.display = 'none';
 }
 function postReset() { if (_post && _post.previewUrl) { try { URL.revokeObjectURL(_post.previewUrl); } catch (e) {} } _post = postNewState(); postRenderForm(); }
@@ -3374,6 +3397,253 @@ function postSend() {
     postRenderStatus();
   });
 }
+// ── VIDEO tab of the POST panel (added 29 Dec 2026): one video to a Facebook Reel and / or an Instagram Reel ──
+// The video goes to Jarvis in pieces (the server hands every piece to a private Drive folder), then Jarvis hands it to Meta and the page asks
+// for progress every few seconds. The server posts once per platform per post id, so TRY AGAIN can never double post.
+var _vid = null;
+var VID_MAX_BYTES = 300 * 1024 * 1024, VID_MIN_BYTES = 100 * 1024, VID_FB_MAX_SECONDS = 90;
+function vidNewState() { return { id: '', file: null, previewUrl: '', seconds: 0, w: 0, h: 0, busy: false, stage: '', pct: 0, result: null, caption: '', fb: true, ig: true, note: '', serverNote: '', chunk: 8388608, timer: null }; }
+function vidIsDone(r) {
+  if (!r || r.error) return false;
+  var fin = function (x) { return !x || x.status === 'ok' || x.status === 'skipped'; };
+  return fin(r.fb) && fin(r.ig);
+}
+function vidOpen() {
+  if (!_vid || vidIsDone(_vid.result)) _vid = vidNewState();
+  vidRender();
+}
+function vidKeep() {
+  var t = document.getElementById('vidText');
+  if (t && _vid) { _vid.caption = t.value; var f = document.getElementById('vidFb'), i = document.getElementById('vidIg'); if (f) _vid.fb = f.checked; if (i) _vid.ig = i.checked; }
+}
+function vidReset() {
+  if (_vid && _vid.timer) { clearTimeout(_vid.timer); }
+  if (_vid && _vid.previewUrl) { try { URL.revokeObjectURL(_vid.previewUrl); } catch (e) {} }
+  _vid = vidNewState(); vidRender();
+}
+function vidMb(n) { return (Math.round(n / 104857.6) / 10) + ' MB'; }
+function vidRender() {
+  var st = _vid, c = document.getElementById('postPanelContent'); if (!c) return;
+  var lab = 'color:#aaa;font-size:0.72rem;letter-spacing:1px;margin:14px 0 6px;';
+  var h = '';
+  h += '<div style="' + lab + 'margin-top:0;">VIDEO (MP4 OR MOV, UP TO 300 MB)</div>';
+  h += '<input type="file" id="vidFile" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" onchange="vidPickFile(this)" style="display:none;">';
+  h += '<div id="vidPicBox">' + vidPicHtml() + '</div>';
+  h += '<div style="' + lab + '">TEXT</div>';
+  h += '<textarea id="vidText" rows="5" oninput="vidCount()" placeholder="Write the caption here." style="width:100%;box-sizing:border-box;background:#0d0d1a;border:1px solid #00d4ff44;border-radius:8px;padding:10px 12px;color:#fff;font-size:0.95rem;outline:none;resize:vertical;font-family:inherit;"></textarea>';
+  h += '<div style="' + lab + '">POST TO</div>';
+  h += '<div style="display:flex;gap:18px;color:#cde;font-size:0.9rem;">';
+  h += '<label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="vidFb" onchange="vidCount()"> Facebook Reel</label>';
+  h += '<label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="vidIg" onchange="vidCount()"> Instagram Reel</label>';
+  h += '</div>';
+  h += '<div id="vidNote" style="margin-top:8px;font-size:0.74rem;"></div>';
+  h += '<div style="margin-top:16px;display:flex;gap:10px;align-items:center;"><span id="vidGoBox"></span><span id="vidResetBox"></span></div>';
+  h += '<div id="vidStatus" style="margin-top:12px;font-size:0.78rem;"></div>';
+  c.innerHTML = postTabsHtml('video') + h;
+  document.getElementById('vidText').value = st.caption || '';
+  document.getElementById('vidFb').checked = !!st.fb;
+  document.getElementById('vidIg').checked = !!st.ig;
+  vidCount(); vidRenderStatus();
+  document.getElementById('vidText').disabled = st.busy; document.getElementById('vidFb').disabled = st.busy; document.getElementById('vidIg').disabled = st.busy;
+}
+function vidPicHtml() {
+  var st = _vid;
+  if (!st.file) return '<div style="display:flex;gap:8px;align-items:center;">' + adBtn('\uD83C\uDFA5 ADD VIDEO', "document.getElementById('vidFile').click()", 'go') + '<span style="color:#789;font-size:0.74rem;">' + adEsc(st.note || 'Vertical (9:16) videos work best') + '</span></div>';
+  var info = st.file.name + ' \u00B7 ' + vidMb(st.file.size) + (st.seconds ? ' \u00B7 ' + Math.round(st.seconds) + ' s' : '');
+  return '<video src="' + st.previewUrl + '" controls playsinline muted preload="metadata" style="display:block;max-width:100%;max-height:260px;border-radius:8px;border:1px solid #ffffff22;margin-bottom:8px;background:#000;"></video>' +
+    '<div style="color:#cde;font-size:0.76rem;margin-bottom:8px;">' + adEsc(info) + '</div>' +
+    (st.busy ? '' : '<div style="display:flex;gap:8px;">' + adBtn('CHANGE', "document.getElementById('vidFile').click()", 'plain') + adBtn('REMOVE', 'vidRemove()', 'plain') + '</div>');
+}
+function vidRefreshPic() { var b = document.getElementById('vidPicBox'); if (b) b.innerHTML = vidPicHtml(); vidCount(); }
+function vidRemove() {
+  if (!_vid || _vid.busy) return;
+  if (_vid.previewUrl) { try { URL.revokeObjectURL(_vid.previewUrl); } catch (e) {} }
+  _vid.file = null; _vid.previewUrl = ''; _vid.seconds = 0; _vid.w = 0; _vid.h = 0; _vid.note = ''; _vid.id = ''; _vid.result = null; vidRefreshPic(); vidRenderStatus();
+}
+function vidPickFile(inp) {
+  var f = inp && inp.files && inp.files[0]; if (!f || !_vid || _vid.busy) return;
+  inp.value = '';
+  var okType = /^video\/(mp4|quicktime|x-m4v)$/i.test(f.type) || /\.(mp4|mov|m4v)$/i.test(f.name);
+  if (!okType) { _vid.note = 'Use an MP4 or MOV video.'; vidRefreshPic(); return; }
+  if (f.size > VID_MAX_BYTES) { _vid.note = 'That video is ' + vidMb(f.size) + '. The limit is 300 MB. Record at 1080p and 30 fps to make it smaller.'; vidRefreshPic(); return; }
+  if (f.size < VID_MIN_BYTES) { _vid.note = 'That file is too small to be a real video.'; vidRefreshPic(); return; }
+  if (_vid.previewUrl) { try { URL.revokeObjectURL(_vid.previewUrl); } catch (e) {} }
+  _vid.file = f; _vid.previewUrl = URL.createObjectURL(f); _vid.note = ''; _vid.seconds = 0; _vid.w = 0; _vid.h = 0; _vid.id = ''; _vid.result = null;
+  var probe = document.createElement('video'); probe.preload = 'metadata'; probe.muted = true;
+  var st = _vid;
+  probe.onloadedmetadata = function () { if (_vid === st) { st.seconds = probe.duration || 0; st.w = probe.videoWidth || 0; st.h = probe.videoHeight || 0; vidRefreshPic(); } };
+  probe.onerror = function () { if (_vid === st) { st.seconds = 0; vidRefreshPic(); } };
+  probe.src = st.previewUrl;
+  vidRefreshPic(); vidRenderStatus();
+}
+// What the person should know before pressing POST NOW. Returns { msg, col, block }. Pure apart from the state it reads.
+function vidAdvice(st) {
+  var s = st.seconds, wide = st.w > 0 && st.h > 0 && st.w > st.h;
+  if (!st.fb && !st.ig) return { msg: 'Tick Facebook or Instagram.', col: '#ffb74d', block: true };
+  if (st.fb && s > VID_FB_MAX_SECONDS + 0.5 && !st.ig) return { msg: 'Facebook Reels take 90 seconds at most. Tick Instagram too, or cut the video.', col: '#ff8a80', block: true };
+  if (s > 900.5) return { msg: 'Instagram Reels take 15 minutes at most.', col: '#ff8a80', block: true };
+  if (s > 0 && s < 2.5) return { msg: 'A Reel must be at least 3 seconds long.', col: '#ff8a80', block: true };
+  var m = [];
+  if (st.fb && s > VID_FB_MAX_SECONDS + 0.5) m.push('This video is longer than 90 seconds, so it goes to Instagram only.');
+  if (wide) m.push('This video is wide. Reels are vertical (9:16), so Facebook may refuse it and Instagram may show black bars.');
+  if (!m.length && st.file) return { msg: 'The upload takes a few minutes. Keep this page open until it says done.', col: '#789', block: false };
+  return { msg: m.join(' '), col: '#ffb74d', block: false };
+}
+function vidCount() {
+  var t = document.getElementById('vidText'); if (!t || !_vid) return;
+  _vid.caption = t.value; _vid.fb = document.getElementById('vidFb').checked; _vid.ig = document.getElementById('vidIg').checked;
+  var a = vidAdvice(_vid), note = document.getElementById('vidNote');
+  note.textContent = a.msg; note.style.color = a.col;
+  vidRenderButtons();
+}
+function vidRenderButtons() {
+  var st = _vid, go = document.getElementById('vidGoBox'), rs = document.getElementById('vidResetBox'); if (!go) return;
+  if (st.busy) { go.innerHTML = adBtn('WORKING\u2026', '', 'plain', 'opacity:0.6;pointer-events:none;'); rs.innerHTML = ''; return; }
+  if (vidIsDone(st.result)) { go.innerHTML = adBtn('NEW VIDEO', 'vidReset()', 'go'); rs.innerHTML = ''; return; }
+  var a = vidAdvice(st), retry = st.result && (st.result.error || (st.result.fb && st.result.fb.status === 'failed') || (st.result.ig && st.result.ig.status === 'failed'));
+  if (!st.file || a.block) { go.innerHTML = adBtn('POST NOW', '', 'go', 'opacity:0.4;pointer-events:none;padding:10px 22px;font-size:0.84rem;'); }
+  else go.innerHTML = adBtn(retry ? 'TRY AGAIN' : 'POST NOW', 'vidSend()', 'go', 'padding:10px 22px;font-size:0.84rem;');
+  rs.innerHTML = st.id ? adBtn('NEW VIDEO', "if(confirm('Start a new video? This one is not finished.'))vidReset()", 'plain') : '';
+}
+function vidRenderStatus() {
+  var el = document.getElementById('vidStatus'); if (!el || !_vid) return;
+  var st = _vid, r = st.result, h = '';
+  if (st.busy) {
+    h += '<div style="color:#ffb74d;font-weight:700;">' + adEsc(st.stage || 'Working\u2026') + '</div>';
+    if (st.stage && /^Uploading/.test(st.stage)) h += '<div style="height:8px;background:#ffffff18;border-radius:4px;margin-top:6px;overflow:hidden;"><div style="height:100%;width:' + st.pct + '%;background:#00d4ff;"></div></div>';
+  }
+  var line = function (name, x) {
+    if (!x || x.status === 'skipped') return x && x.text ? '<div style="color:#9aa;margin-top:4px;">' + name + ': ' + adEsc(x.text) + '</div>' : '';
+    if (x.status === 'ok') return '<div style="color:#00e676;font-weight:700;margin-top:4px;">\u2713 ' + name + ' ' + adEsc(x.text) + '</div>';
+    if (x.status === 'pending') return '<div style="color:#ffb74d;margin-top:4px;">' + name + ': ' + adEsc(x.text) + '</div>';
+    if (x.status === 'stuck') return '<div style="color:#ff8a80;font-weight:700;margin-top:4px;">\u26A0 ' + name + ': ' + adEsc(x.text) + '</div>';
+    if (x.status === 'none') return '';
+    return '<div style="color:#ff8a80;margin-top:4px;"><b>\u26A0 ' + name + ' NOT posted.</b> ' + adEsc(x.text) + '</div>';
+  };
+  if (r && r.error) h += '<div style="color:#ff8a80;margin-top:4px;"><b>\u26A0 Not posted.</b> ' + adEsc(r.error) + '</div>';
+  else if (r) {
+    h += line('Facebook', r.fb) + line('Instagram', r.ig);
+    if (vidIsDone(r)) h += '<div style="color:#789;margin-top:6px;">Logged on the Video Posts tab. The stored copy has been deleted.</div>';
+  }
+  if (st.serverNote && !st.busy) h += '<div style="color:#9aa;margin-top:4px;">' + adEsc(st.serverNote) + '</div>';
+  el.innerHTML = h; vidRenderButtons();
+}
+function vidCall(obj) {
+  obj.token = jarvisToken;
+  return fetch(JARVIS_BACKEND, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(obj) })
+    .then(function (r) { return r.json(); })
+    .then(function (res) {
+      if (res && res.authRequired) { jarvisAuthExpired(); throw new Error('Your session expired. Enter your PIN and press TRY AGAIN.'); }
+      return res;
+    });
+}
+function vidB64(blob) {
+  return new Promise(function (res, rej) {
+    var fr = new FileReader();
+    fr.onload = function () { var s = String(fr.result || ''), i = s.indexOf(','); res(i >= 0 ? s.substring(i + 1) : s); };
+    fr.onerror = function () { rej(new Error('The video could not be read.')); };
+    fr.readAsDataURL(blob);
+  });
+}
+function vidPause(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+// Sends the file from byte `off` to the end, piece by piece. A failed piece is retried (after asking the server how much it has) up to 3 times in a row.
+function vidSendPieces(st, off, fails) {
+  var total = st.file.size;
+  var attempt = function () {
+    var end = Math.min(off + st.chunk, total);
+    return vidB64(st.file.slice(off, end)).then(function (b64) {
+      return vidCall({ action: 'videoChunk', postId: st.id, offset: off, data: b64 });
+    }).then(function (r) {
+      if (r && r.ok) {
+        if (r.done) return { finished: true };
+        var next = Number(r.next); if (!(next > off) || next > total) next = end;
+        return { next: next };
+      }
+      var e = new Error((r && r.error) || 'A piece did not go through.'); e.restart = !!(r && r.restart); throw e;
+    });
+  };
+  // only a failure of THIS piece is retried here; a failure further on is handled further on
+  return attempt().then(function (res) {
+    if (res.finished) { st.pct = 100; st.stage = 'Uploading 100%'; vidRenderStatus(); return; }
+    st.pct = Math.min(99, Math.round(res.next / total * 100)); st.stage = 'Uploading ' + st.pct + '%'; vidRenderStatus();
+    return vidSendPieces(st, res.next, 0);
+  }, function (e) {
+    if (fails >= 3 || /session expired/i.test((e && e.message) || '')) throw e;
+    st.stage = 'Connection problem, trying again\u2026'; vidRenderStatus();
+    return vidPause(2000).then(function () { return vidCall({ action: 'videoStatus', postId: st.id }); }).then(function (r) {
+      if (r && r.ok && r.done) return null;
+      if (r && r.ok) return Number(r.next) || 0;
+      if (r && r.restart) return vidStartUpload(st);
+      throw e;
+    }, function () { throw e; }).then(function (from) {
+      if (from === null) return;
+      return vidSendPieces(st, from, fails + 1);
+    });
+  });
+}
+function vidPayload(st) {
+  var who = (typeof jarvisUserName !== 'undefined' && (jarvisUserName === 'Johan' || jarvisUserName === 'Luanne')) ? jarvisUserName : '';
+  return { postId: st.id, caption: st.caption.replace(/^\s+|\s+$/g, ''), fb: st.fb, ig: st.ig, name: st.file.name, size: st.file.size,
+    mime: st.file.type || '', seconds: st.seconds || 0, user: who };
+}
+// Opens (or resumes) the upload on the server. Resolves with the byte to carry on from, or null when the video is already there.
+function vidStartUpload(st) {
+  return vidCall(Object.assign({ action: 'videoStart' }, vidPayload(st))).then(function (r) {
+    if (!r || !r.ok) throw new Error((r && r.error) || 'The upload could not be started.');
+    st.serverNote = r.note || ''; st.chunk = Number(r.chunk) || st.chunk;
+    return r.uploaded ? null : (Number(r.next) || 0);
+  });
+}
+function vidSend() {
+  var st = _vid; if (!st || st.busy || !st.file) return;
+  vidCount();
+  var a = vidAdvice(st); if (a.block) { st.result = { error: a.msg }; vidRenderStatus(); return; }
+  var names = (st.fb && !(st.seconds > VID_FB_MAX_SECONDS + 0.5) ? 'the IVA Facebook Page' : '') + (st.fb && st.ig && !(st.seconds > VID_FB_MAX_SECONDS + 0.5) ? ' and ' : '') + (st.ig ? 'Instagram' : '');
+  if (!st.id && !confirm('Post this video to ' + names + '?\n\nIt goes out as soon as Facebook and Instagram have processed it.')) return;
+  if (!st.id) st.id = 'V' + Date.now().toString(36) + Math.random().toString(36).substring(2, 8);
+  st.busy = true; st.result = null; st.pct = 0; st.stage = 'Starting the upload\u2026'; vidRenderStatus();
+  var f = document.getElementById('vidText'); if (f) f.disabled = true; ['vidFb', 'vidIg'].forEach(function (id) { var e = document.getElementById(id); if (e) e.disabled = true; });
+  vidRefreshPic();
+  vidStartUpload(st).then(function (from) {
+    if (from === null) return;
+    st.stage = 'Uploading ' + Math.round(from / st.file.size * 100) + '%'; vidRenderStatus();
+    return vidSendPieces(st, from, 0);
+  }).then(function () {
+    st.stage = 'Handing the video to Facebook and Instagram\u2026'; vidRenderStatus();
+    return vidCall(Object.assign({ action: 'videoPost' }, vidPayload(st)));
+  }).then(function (r) {
+    if (!r || !r.ok) throw new Error((r && r.error) || 'Not posted.');
+    st.serverNote = r.note || st.serverNote;
+    st.result = r; st.polls = 0;
+    return vidPollLoop(st);
+  }).catch(function (e) {
+    st.result = { error: (e && e.message) || 'Not posted.' };
+  }).then(function () {
+    st.busy = false;
+    if (_vid === st) { var t = document.getElementById('vidText'); if (t) t.disabled = false; ['vidFb', 'vidIg'].forEach(function (id) { var e = document.getElementById(id); if (e) e.disabled = false; }); vidRefreshPic(); vidRenderStatus(); }
+  });
+}
+// Asks the server every 5 seconds until neither platform is busy (at most 25 minutes)
+function vidPollLoop(st) {
+  var r = st.result;
+  var pending = function (x) { return x && x.status === 'pending'; };
+  if (!pending(r.fb) && !pending(r.ig)) { st.stage = ''; return Promise.resolve(); }
+  st.stage = 'Facebook and Instagram are processing the video. This can take a few minutes.'; vidRenderStatus();
+  if ((st.polls || 0) > 300) { st.result = { error: 'Still processing after 25 minutes. Check the Page and Instagram, then press TRY AGAIN.' }; return Promise.resolve(); }
+  return vidPause(5000).then(function () {
+    st.polls = (st.polls || 0) + 1;
+    return vidCall({ action: 'videoPoll', postId: st.id, user: (typeof jarvisUserName !== 'undefined' ? jarvisUserName : '') });
+  }).then(function (p) {
+    if (!p || !p.ok) throw new Error((p && p.error) || 'Could not check the progress.');
+    st.result = { ok: true, fb: p.fb, ig: p.ig, done: p.done };
+    return vidPollLoop(st);
+  }).catch(function (e) {
+    if (e && /session expired/i.test(e.message || '')) throw e;
+    st.fails = (st.fails || 0) + 1;       // a failed check is not a failed post: keep asking
+    if (st.fails > 12) throw new Error('Lost contact with the server while the video was processing. Check the Page and Instagram, then press TRY AGAIN.');
+    return vidPollLoop(st);
+  });
+}
 // ── SOCIAL PERFORMANCE (added 23 Dec 2026): the PERFORMANCE tab of the POST panel, and read out loud when Jarvis is asked ──
 // Read only. The numbers come from Meta through the server (getSocialInsights); nothing is posted or changed.
 var _perf = { data: null, busy: false, err: '', win: 'w7' };
@@ -3382,10 +3652,12 @@ function postTabsHtml(active) {
     var on = active === k;
     return '<button onclick="postShowTab(\'' + k + '\')" style="flex:1;padding:9px 6px;border-radius:8px;border:1px solid ' + (on ? '#00d4ff' : '#00d4ff44') + ';background:' + (on ? 'rgba(0,212,255,0.18)' : 'transparent') + ';color:' + (on ? '#00d4ff' : '#9ab') + ';font-weight:700;font-size:0.78rem;letter-spacing:1px;cursor:pointer;">' + label + '</button>';
   };
-  return '<div style="display:flex;gap:8px;margin-bottom:14px;">' + b('new', 'NEW POST') + b('perf', 'PERFORMANCE') + '</div>';
+  return '<div style="display:flex;gap:8px;margin-bottom:14px;">' + b('new', 'NEW POST') + b('video', 'VIDEO') + b('perf', 'PERFORMANCE') + '</div>';
 }
 function postShowTab(k) {
   if (document.getElementById('postText') && _post) postCount();   // keep what was typed
+  vidKeep();
+  if (k === 'video') { vidOpen(); return; }
   if (k === 'perf') { perfOpen(false); return; }
   if (!_post || postIsDone(_post.result)) _post = postNewState();
   postRenderForm();
@@ -3956,6 +4228,7 @@ function runDiagnostics() {
         detail = ' — ' + (data.total || 0) + ' leads, ' + liveContacted + ' contacted live';
         if (storedContacted !== null && storedContacted !== liveContacted) detail += ' (stored copy said ' + storedContacted + ', now refreshed)';
         if (odd) detail += ' · ⚠ ' + odd + ' with an unusual status';
+        if (data.blockedHidden) detail += ' · ' + data.blockedHidden + ' flagged or blocked hidden by the page';
         jarvisSetCache('leads', data);
       }
       else if (ep.action === 'getContractors' && data) { detail = ' — ' + (data.contractors ? data.contractors.length : 0) + ' contractors'; jarvisSetCache('contractors', data); }
