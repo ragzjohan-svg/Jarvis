@@ -6415,7 +6415,7 @@ function ctPost(obj) {
 function ctLoadLib() {
   if (window.IVAContract) return window.IVAContract.loadLib().then(function () { return window.IVAContract; });
   return new Promise(function (res, rej) {
-    var s = document.createElement('script'); s.src = 'contract-pdf.js?v=1';
+    var s = document.createElement('script'); s.src = 'contract-pdf.js?v=2';
     s.onload = function () { window.IVAContract.loadLib().then(function () { res(window.IVAContract); }, rej); };
     s.onerror = function () { rej(new Error('contract-pdf.js is not on GitHub next to index.html yet')); };
     document.head.appendChild(s);
