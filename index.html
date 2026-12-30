@@ -4671,6 +4671,18 @@ function copyDiagnostics() {
   </div>
 </div>
 
+<!-- ── COMMISSION CONTRACT (opens from the SELLERS panel) ── -->
+<div id="contractOverlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.9);z-index:10001;align-items:center;justify-content:center;padding:16px;">
+  <div style="background:#0d1120;border:1px solid rgba(255,170,0,0.35);border-radius:16px;width:95%;max-width:520px;max-height:92vh;display:flex;flex-direction:column;">
+    <div style="padding:14px 18px 10px;border-bottom:1px solid rgba(255,170,0,0.15);display:flex;align-items:center;justify-content:space-between;flex-shrink:0;">
+      <div style="font-family:'Orbitron',sans-serif;font-size:0.8rem;color:#ffaa00;letter-spacing:3px;">📝 COMMISSION CONTRACT</div>
+      <button onclick="ctClose()" style="background:none;border:none;color:#aaa;font-size:1.4rem;cursor:pointer;line-height:1;">✕</button>
+    </div>
+    <div id="ctMsg" style="padding:6px 18px 0;min-height:16px;font-size:0.76rem;color:#94a3b8;flex-shrink:0;"></div>
+    <div id="ctBody" style="overflow-y:auto;padding:12px 18px 18px;flex:1;min-height:0;"></div>
+  </div>
+</div>
+
 <!-- ── SELLERS PANEL ── -->
 <div id="sellersPanelOverlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.88);z-index:9999;align-items:center;justify-content:center;padding:16px;">
   <div style="background:#0d1120;border:1px solid rgba(37,211,102,0.35);border-radius:16px;width:95%;max-width:560px;max-height:90vh;display:flex;flex-direction:column;box-shadow:0 0 50px rgba(37,211,102,0.08);">
@@ -6296,6 +6308,7 @@ function loadSellers() {
     var items = (r && r.items) || [];
     _sellers = items.filter(function(it) { return it.seller && String(it.status || '').toLowerCase() !== 'sold'; }).sort(function(a, b) { return (b.tsMs || 0) - (a.tsMs || 0); });
     renderSellers();
+    ctLoadList().then(renderSellers);
   }).catch(function() { box.innerHTML = '<div style="color:#ff6666;padding:20px;">No answer from the server.</div>'; });
 }
 
@@ -6347,7 +6360,7 @@ function renderSellers() {
       return '<div style="padding:8px 0;border-top:1px solid #ffffff10;"><div style="color:#ffaa00;font-size:0.82rem;">' + escHtml(sellItemName(it)) + '</div>' +
         '<div style="font-size:0.7rem;margin:2px 0 6px;">' + escHtml(it.itemId) + ' \u00B7 ' + age + '</div>' +
         '<div style="display:flex;gap:8px;"><button onclick="sellerAvailable(\'' + escHtml(it.itemId) + '\')" style="background:none;border:1px solid #00e676;color:#00e676;border-radius:7px;padding:5px 10px;font-size:0.72rem;font-weight:700;cursor:pointer;">STILL AVAILABLE</button>' +
-        '<button onclick="sellerSold(\'' + escHtml(it.itemId) + '\')" style="background:none;border:1px solid #ff8a80;color:#ff8a80;border-radius:7px;padding:5px 10px;font-size:0.72rem;font-weight:700;cursor:pointer;">SOLD</button></div></div>';
+        '<button onclick="sellerSold(\'' + escHtml(it.itemId) + '\')" style="background:none;border:1px solid #ff8a80;color:#ff8a80;border-radius:7px;padding:5px 10px;font-size:0.72rem;font-weight:700;cursor:pointer;">SOLD</button></div>' + ctRowHtml(it) + '</div>';
     }).join('');
     return '<div style="padding:10px 12px;margin-bottom:9px;border-radius:10px;border:1px solid #ffffff14;background:rgba(255,255,255,0.03);">' +
       '<div style="display:flex;align-items:center;gap:10px;"><div style="flex:1;min-width:0;"><div style="color:#fff;font-size:0.92rem;word-break:break-word;">' + escHtml(g.name) + '</div>' +
@@ -6383,6 +6396,256 @@ function sellerSold(id) {
     if (r && r.ok) { _sellers = _sellers.filter(function (x) { return x.itemId !== id; }); renderSellers(); sellMsg('Sold. ' + steps); }
     else sellMsg(((r && r.error) || 'No answer.') + ' ' + steps, true);
   }).catch(function () { sellMsg('No answer from the server. Check the stock list before pressing SOLD again.', true); });
+}
+
+// ── Commission contracts on the SELLERS tab (e-signing) ──
+// Jarvis fills the attorney's PDF, the owner signs on sign.html, Jarvis countersigns. Nothing is e-mailed to an owner until you press a button.
+var _ctMap = {}, _ctCfg = null, _ctTpl = null, _ctCur = null, _ctBusy = false;
+var CT_WORDS = { draft: 'Ready, not sent yet', sent: 'Sent, waiting for the owner', signed: 'Signed by the owner: needs your countersign', completed: 'Commission signed' };
+var CT_EV = { created: 'Prepared', emailed: 'E-mailed to the owner', shared: 'Link handed to the owner', opened: 'Owner opened the contract', readEnd: 'Owner read to the end',
+              consent: 'Owner ticked the agreement box', codeSent: 'One-time code e-mailed', codeOk: 'Code confirmed', codeWrong: 'Wrong code typed', signed: 'Owner SIGNED',
+              completed: 'You countersigned', copies: 'Copies sent', cancelled: 'Cancelled' };
+
+function ctPost(obj) {
+  obj.token = jarvisToken;
+  return fetch(JARVIS_BACKEND, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(obj) })
+    .then(function (r) { return r.json(); })
+    .then(function (r) { if (r && r.authRequired) jarvisAuthExpired(); return r; });
+}
+function ctLoadLib() {
+  if (window.IVAContract) return window.IVAContract.loadLib().then(function () { return window.IVAContract; });
+  return new Promise(function (res, rej) {
+    var s = document.createElement('script'); s.src = 'contract-pdf.js?v=1';
+    s.onload = function () { window.IVAContract.loadLib().then(function () { res(window.IVAContract); }, rej); };
+    s.onerror = function () { rej(new Error('contract-pdf.js is not on GitHub next to index.html yet')); };
+    document.head.appendChild(s);
+  });
+}
+function ctConfig() {
+  if (_ctCfg) return Promise.resolve(_ctCfg);
+  return callBackend('contractConfig').then(function (r) { if (!r || !r.ok) throw new Error((r && r.error) || 'No answer from the server'); _ctCfg = r; return r; });
+}
+function ctTemplate() {
+  if (_ctTpl) return Promise.resolve(_ctTpl);
+  return fetch('commission-template.pdf?v=1').then(function (r) {
+    if (!r.ok) throw new Error('commission-template.pdf is not on GitHub next to index.html yet');
+    return r.arrayBuffer();
+  }).then(function (b) { _ctTpl = new Uint8Array(b); return _ctTpl; });
+}
+function ctLinkBase() { return location.origin + location.pathname.replace(/[^\/]*$/, '') + 'sign.html'; }
+function ctWho() { return sellWho() || 'Johan'; }
+function ctTime(ms) { return ms ? new Date(ms).toLocaleString('en-ZA', { timeZone: 'Africa/Johannesburg', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''; }
+function ctMsg(t, bad) { var m = document.getElementById('ctMsg'); if (m) { m.style.color = bad ? '#ff8a80' : '#94a3b8'; m.innerHTML = t || ''; } }
+function ctPdfLink(bytes, label) {
+  var url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+  return '<a href="' + url + '" target="_blank" rel="noopener" style="color:#ffaa00;font-weight:700;">' + escHtml(label) + '</a>';
+}
+function ctLoadList() {
+  return callBackend('contractList').then(function (r) {
+    _ctMap = {}; ((r && r.items) || []).forEach(function (s) { _ctMap[s.itemId] = s; });
+  }).catch(function () {});
+}
+
+// The contract line under each item on the SELLERS tab
+function ctRowHtml(it) {
+  var s = _ctMap[it.itemId], id = escHtml(it.itemId);
+  var btn = function (t, c) { return '<button onclick="ctOpen(\'' + id + '\')" style="background:none;border:1px solid ' + c + ';color:' + c + ';border-radius:7px;padding:5px 10px;font-size:0.72rem;font-weight:700;cursor:pointer;">' + t + '</button>'; };
+  if (!s) return '<div style="margin-top:8px;">' + btn('COMMISSION CONTRACT', '#ffaa00') + '</div>';
+  var col = s.status === 'completed' ? '#00e676' : s.status === 'signed' ? '#ffaa00' : '#94a3b8';
+  var extra = '';
+  if (s.status === 'sent' || s.status === 'draft') extra = s.opens ? ' \u00B7 opened ' + s.opens + '\u00D7, first ' + ctTime(s.firstOpen).replace(/:\d\d$/, '') + (s.readEnd ? ' \u00B7 read to the end' : '') : (s.status === 'sent' ? ' \u00B7 not opened yet' : '');
+  return '<div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span style="color:' + col + ';font-size:0.72rem;">\uD83D\uDCDD ' + escHtml(CT_WORDS[s.status] || s.status) + escHtml(extra) + '</span>' +
+    btn(s.status === 'signed' ? 'COUNTERSIGN' : 'OPEN', col === '#94a3b8' ? '#94a3b8' : col) + '</div>';
+}
+
+function ctOpen(id) {
+  var s = _ctMap[id];
+  document.getElementById('contractOverlay').style.display = 'flex';
+  if (s) ctManage(s.token); else ctForm(id);
+}
+function ctClose() { document.getElementById('contractOverlay').style.display = 'none'; _ctCur = null; renderSellers(); }
+
+function ctField(id, label, val, ph, area) {
+  var st = 'width:100%;box-sizing:border-box;background:#0d0d1a;border:1px solid #ffaa0044;border-radius:8px;padding:8px 10px;color:#fff;font-size:0.85rem;outline:none;font-family:inherit;';
+  return '<div style="margin-bottom:9px;"><div style="color:#94a3b8;font-size:0.7rem;margin-bottom:3px;">' + label + '</div>' +
+    (area ? '<textarea id="' + id + '" rows="3" placeholder="' + escHtml(ph || '') + '" style="' + st + 'resize:vertical;">' + escHtml(val || '') + '</textarea>'
+          : '<input id="' + id + '" type="text" value="' + escHtml(val || '') + '" placeholder="' + escHtml(ph || '') + '" style="' + st + '">') + '</div>';
+}
+function ctForm(id) {
+  var body = document.getElementById('ctBody'), it = null;
+  _sellers.forEach(function (x) { if (x.itemId === id) it = x; });
+  if (!it) { body.innerHTML = '<div style="color:#ff8a80;padding:16px;">This item is not registered on Jarvis, so no contract can be made.</div>'; return; }
+  body.innerHTML = '<div style="color:#64748b;text-align:center;padding:30px;">Loading\u2026</div>';
+  ctConfig().then(function (cfg) {
+    var a = cfg.agent, prop = sellItemName(it) + (it.regSerial ? ' (reg/serial ' + it.regSerial + ')' : '');
+    body.innerHTML = '<div style="color:#ffaa00;font-size:0.8rem;margin-bottom:10px;">New commission contract \u00B7 ' + escHtml(it.itemId) + '</div>' +
+      ctField('ctName', 'CLIENT NAME (business name, or the person\u2019s own name)', it.seller) +
+      ctField('ctIdReg', 'ID NUMBER / COMPANY REG NUMBER', it.idReg) +
+      ctField('ctProp', 'PROPERTY (what is being sold)', prop, '', true) +
+      ctField('ctAmount', 'COMMISSION AMOUNT (rand)', '', 'for example 12500') +
+      ctField('ctAddr', 'CLIENT ADDRESS', '') +
+      ctField('ctTel', 'CLIENT TELEPHONE', it.contact || it.whatsapp) +
+      ctField('ctEmail', 'CLIENT E-MAIL (leave empty if you do not have it: you then send the link on WhatsApp)', it.email) +
+      '<div style="border:1px solid #ffffff14;border-radius:8px;padding:8px 10px;color:#94a3b8;font-size:0.72rem;margin-bottom:10px;">IVA side (fixed): ' + escHtml(a.address) + ' \u00B7 ' + escHtml(a.tel) + ' \u00B7 ' + escHtml(a.email) + ' \u00B7 your signature is added when you countersign.</div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;"><button onclick="ctPreview()" style="background:none;border:1px solid #94a3b8;color:#94a3b8;border-radius:8px;padding:9px 14px;font-weight:700;font-size:0.78rem;cursor:pointer;">PREVIEW PDF</button>' +
+      '<button onclick="ctCreate(\'' + escHtml(id) + '\')" style="background:#ffaa00;border:none;color:#1a1000;border-radius:8px;padding:9px 14px;font-weight:700;font-size:0.78rem;cursor:pointer;">CREATE CONTRACT</button></div>';
+  }).catch(function (e) { body.innerHTML = '<div style="color:#ff8a80;padding:16px;">' + escHtml(e.message || 'Could not start') + '</div>'; });
+}
+function ctRead() {
+  var v = function (i) { return (document.getElementById(i).value || '').replace(/\s+/g, ' ').trim(); };
+  var d = { name: v('ctName'), idReg: v('ctIdReg'), property: v('ctProp'), amountRaw: v('ctAmount'), address: v('ctAddr'), tel: v('ctTel'), email: v('ctEmail') };
+  var n = Number(String(d.amountRaw).replace(/[Rr\s\u00a0]/g, '').replace(/,(\d{1,2})$/, '.$1').replace(/,/g, ''));
+  d.amount = n;
+  if (!d.name) return { error: 'Type the client name.' };
+  if (!d.property) return { error: 'Type what is being sold.' };
+  if (!(n > 0) || !isFinite(n)) return { error: 'Type the commission amount, for example 12500.' };
+  if (d.email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(d.email)) return { error: 'That e-mail address does not look right.' };
+  return d;
+}
+function ctBuild(d) {
+  return Promise.all([ctLoadLib(), ctConfig(), ctTemplate()]).then(function (a) {
+    return a[0].fillPrepared(a[2], { clientName: d.name, clientId: d.idReg, property: d.property, amount: d.amount, agent: a[1].agent,
+                                      client: { address: d.address, tel: d.tel, email: d.email } });
+  });
+}
+function ctPreview() {
+  var d = ctRead(); if (d.error) { ctMsg(d.error, true); return; }
+  ctMsg('Building the preview\u2026');
+  ctBuild(d).then(function (bytes) { ctMsg(ctPdfLink(bytes, 'Tap to open the preview')); }).catch(function (e) { ctMsg('Could not build it: ' + escHtml(e.message), true); });
+}
+function ctCreate(id) {
+  if (_ctBusy) return;
+  var d = ctRead(); if (d.error) { ctMsg(d.error, true); return; }
+  _ctBusy = true; ctMsg('Making the contract\u2026');
+  ctBuild(d).then(function (bytes) {
+    return ctLoadLib().then(function (L) {
+      return ctPost({ action: 'contractCreate', itemId: id, user: ctWho(), client: { name: d.name, idReg: d.idReg, address: d.address, tel: d.tel, email: d.email },
+                      property: d.property, amount: d.amount, preparedPdf: L.bytesToB64(bytes) });
+    });
+  }).then(function (r) {
+    _ctBusy = false;
+    if (r && r.ok) { return ctLoadList().then(function () { ctManage(r.token); }); }
+    ctMsg(escHtml((r && r.error) || 'No answer from the server.'), true);
+    if (r && r.existing) ctLoadList().then(function () { ctManage(r.existing); });
+  }).catch(function (e) { _ctBusy = false; ctMsg('Not created: ' + escHtml(e.message || 'no answer from the server'), true); });
+}
+
+function ctManage(token) {
+  var body = document.getElementById('ctBody');
+  body.innerHTML = '<div style="color:#64748b;text-align:center;padding:30px;">Loading\u2026</div>';
+  ctPost({ action: 'contractGet', contractToken: token }).then(function (r) {
+    if (!r || !r.ok) { body.innerHTML = '<div style="color:#ff8a80;padding:16px;">' + escHtml((r && r.error) || 'No answer from the server.') + '</div>'; return; }
+    var c = r.contract; _ctCur = c;
+    var ev = c.events || [], opens = ev.filter(function (e) { return e.ev === 'opened'; });
+    var line = '<div style="color:#fff;font-size:0.95rem;">' + escHtml(c.client.name) + '</div><div style="color:#94a3b8;font-size:0.75rem;margin:3px 0 8px;">' + escHtml(c.property) + ' \u00B7 R ' + escHtml(Number(c.amount).toFixed(2)) + '</div>' +
+      '<div style="color:' + (c.status === 'completed' ? '#00e676' : '#ffaa00') + ';font-weight:700;font-size:0.82rem;margin-bottom:6px;">' + escHtml(CT_WORDS[c.status] || c.status) + '</div>';
+    if (opens.length) line += '<div style="color:#94a3b8;font-size:0.74rem;margin-bottom:8px;">Opened ' + opens.length + ' time' + (opens.length === 1 ? '' : 's') + ' \u00B7 first ' + ctTime(opens[0].t) + ' \u00B7 last ' + ctTime(opens[opens.length - 1].t) + '</div>';
+    var tl = ev.map(function (e) { return '<div style="display:flex;gap:8px;font-size:0.72rem;padding:2px 0;"><span style="color:#64748b;white-space:nowrap;">' + ctTime(e.t) + '</span><span style="color:#cbd5e1;">' + escHtml(CT_EV[e.ev] || e.ev) + (e.note ? ' \u00B7 ' + escHtml(e.note) : '') + '</span></div>'; }).join('');
+    var B = function (t, fn, col, solid) { return '<button onclick="' + fn + '" style="' + (solid ? 'background:' + col + ';border:none;color:#04230f;' : 'background:none;border:1px solid ' + col + ';color:' + col + ';') + 'border-radius:8px;padding:9px 12px;font-weight:700;font-size:0.76rem;cursor:pointer;">' + t + '</button>'; };
+    var acts = [];
+    if (c.status === 'draft' || c.status === 'sent') {
+      if (c.client.email) acts.push(B('E-MAIL TO OWNER', 'ctEmailOwner()', '#ffaa00', true));
+      acts.push(B('COPY LINK', 'ctCopyLink()', '#ffaa00'));
+      acts.push(B('SEND LINK ON WHATSAPP', 'ctWhatsApp()', '#25d366'));
+      acts.push(B('OPEN PREPARED PDF', 'ctOpenFile(\'prepared\')', '#94a3b8'));
+      acts.push(B('CANCEL', 'ctCancel()', '#ff8a80'));
+    } else if (c.status === 'signed') {
+      acts.push(B('COUNTERSIGN AND SEND COPIES', 'ctCountersign()', '#00e676', true));
+      acts.push(B('OPEN SIGNED COPY', 'ctOpenFile(\'signed\')', '#94a3b8'));
+    } else if (c.status === 'completed') {
+      acts.push(B('OPEN FINAL COPY', 'ctOpenFile(\'final\')', '#00e676'));
+    }
+    acts.push(B('\u21BA', 'ctManage(\'' + c.token + '\')', '#94a3b8'));
+    body.innerHTML = line + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">' + acts.join('') + '</div>' +
+      '<div style="border-top:1px solid #ffffff14;padding-top:8px;">' + tl + '</div>';
+    ctMsg('');
+  }).catch(function () { body.innerHTML = '<div style="color:#ff8a80;padding:16px;">No answer from the server.</div>'; });
+}
+function ctLink() { return ctLinkBase() + '?t=' + _ctCur.token; }
+function ctEmailOwner() {
+  var c = _ctCur; if (!c || _ctBusy) return;
+  if (!confirm('E-mail the signing link to ' + c.client.name + ' (' + c.client.email + ') now?\n\nThey get it from johan@brisksure.co.za.')) return;
+  _ctBusy = true; ctMsg('Sending\u2026');
+  ctPost({ action: 'contractSend', contractToken: c.token, user: ctWho(), linkBase: ctLinkBase() }).then(function (r) {
+    _ctBusy = false;
+    if (r && r.ok) { ctLoadList().then(function () { ctManage(c.token); setTimeout(function () { ctMsg('E-mailed. You get an e-mail when it is opened and when it is signed.'); }, 600); }); }
+    else ctMsg(escHtml((r && r.error) || 'No answer. Check the timeline before pressing again.'), true);
+  }).catch(function () { _ctBusy = false; ctMsg('No answer from the server. Open the contract again and check the timeline before sending again.', true); });
+}
+function ctMarkShared() {
+  return callBackend('contractMark&contractToken=' + encodeURIComponent(_ctCur.token) + '&linkBase=' + encodeURIComponent(ctLinkBase()) + '&user=' + encodeURIComponent(ctWho()));
+}
+function ctCopyLink() {
+  var link = ctLink();
+  var done = function () { ctMarkShared().then(function (r) { if (r && r.ok) { ctLoadList(); ctMsg('Link copied. Paste it to the owner.'); } else ctMsg(escHtml((r && r.error) || 'Copied, but could not note it.'), true); }); };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(done, function () { ctMsg('Copy this link: ' + escHtml(link)); });
+  else ctMsg('Copy this link: ' + escHtml(link));
+}
+function ctWhatsApp() {
+  var c = _ctCur, it = null; _sellers.forEach(function (x) { if (x.itemId === c.itemId) it = x; });
+  var wa = it ? sellerWaNumber(it.whatsapp || it.contact) : '';
+  if (!wa) { ctMsg('This seller has no WhatsApp number. Use COPY LINK.', true); return; }
+  var text = 'Hi ' + c.client.name + ', it\u2019s ' + ctWho() + ' from IVA. Please sign the commission agreement for your ' + c.property + ' here: ' + ctLink();
+  window.open('https://wa.me/' + wa + '?text=' + encodeURIComponent(text), '_blank');
+  ctMarkShared().then(function (r) { if (r && r.ok) { ctLoadList(); ctMsg('WhatsApp opened. Press send there.'); } });
+}
+function ctCancel() {
+  var c = _ctCur; if (!c || !confirm('Cancel this contract? The link stops working and you can make a new one.')) return;
+  callBackend('contractCancel&contractToken=' + encodeURIComponent(c.token) + '&user=' + encodeURIComponent(ctWho())).then(function (r) {
+    if (r && r.ok) { ctLoadList().then(function () { ctClose(); }); } else ctMsg(escHtml((r && r.error) || 'No answer.'), true);
+  });
+}
+function ctOpenFile(which) {
+  ctMsg('Loading the file\u2026');
+  Promise.all([ctLoadLib(), ctPost({ action: 'contractFile', contractToken: _ctCur.token, which: which })]).then(function (a) {
+    var r = a[1]; if (!r || !r.ok) { ctMsg(escHtml((r && r.error) || 'No answer.'), true); return; }
+    ctMsg(ctPdfLink(a[0].b64ToBytes(r.pdf), 'Tap to open the PDF'));
+  }).catch(function (e) { ctMsg(escHtml(e.message || 'Could not load.'), true); });
+}
+
+// The signing record page: what happened and when, plus the document fingerprints
+function ctAuditLines(c, now) {
+  var ev = c.events || [], L = [], ow = c.signer || {};
+  L.push({ h: true, t: 'SIGNING RECORD' });
+  L.push({ t: 'Reference ' + c.token.substring(0, 8).toUpperCase() + ' \u00B7 Client: ' + c.client.name + ' \u00B7 Commission R ' + Number(c.amount).toFixed(2) });
+  L.push({ t: 'Property: ' + c.property });
+  L.push({ t: 'All times are South African time (SAST), taken from the IVA signing server.' });
+  L.push({ h: true, t: 'Document fingerprints (SHA-256)' });
+  L.push({ t: 'Agreement as sent to the owner: ' + c.preparedSha });
+  L.push({ t: 'Agreement as signed by the owner: ' + (c.signedSha || '') });
+  L.push({ h: true, t: 'What happened' });
+  ev.forEach(function (e) {
+    if (e.ev === 'opened' && ev.filter(function (x) { return x.ev === 'opened'; })[0] !== e && ev.filter(function (x) { return x.ev === 'opened'; }).slice(-1)[0] !== e) return;
+    L.push({ t: ctTime(e.t) + '  ' + (CT_EV[e.ev] || e.ev) + (e.note ? ' - ' + e.note : '') });
+  });
+  L.push({ t: ctTime(now) + '  IVA countersigned (' + ctWho() + ')' });
+  if (ev.filter(function (x) { return x.ev === 'opened'; }).length > 2) L.push({ t: '(The owner opened the contract ' + ev.filter(function (x) { return x.ev === 'opened'; }).length + ' times; the first and the last are listed.)' });
+  L.push({ h: true, t: 'Owner signature' });
+  L.push({ t: 'Signed as: ' + (ow.name || '') + ' \u00B7 Place: ' + (ow.place || '') + ' \u00B7 Signature type: ' + (ow.kind || '') });
+  L.push({ t: 'Identity confirmed with a one-time code sent to: ' + (ow.email || '') });
+  if (ow.dev) L.push({ t: 'Device reported by the browser: ' + (ow.dev.ua || '') + ' \u00B7 Language ' + (ow.dev.lang || '') + ' \u00B7 Time zone ' + (ow.dev.tz || '') + ' \u00B7 Screen ' + (ow.dev.screen || '') });
+  return L;
+}
+function ctCountersign() {
+  var c = _ctCur; if (!c || _ctBusy) return;
+  var owner = (c.signer && c.signer.email) || c.client.email;
+  if (!confirm('Countersign now?\n\nYour signature is added and the finished copy is e-mailed to ' + (owner ? c.client.name + ' (' + owner + ')' : 'nobody (no owner e-mail held)') + ' and to you.')) return;
+  _ctBusy = true; ctMsg('Countersigning\u2026');
+  var now = Date.now(), L;
+  Promise.all([ctLoadLib(), ctConfig(), ctPost({ action: 'contractFile', contractToken: c.token, which: 'signed' }), ctPost({ action: 'contractGet', contractToken: c.token })]).then(function (a) {
+    L = a[0]; var cfg = a[1], f = a[2], g = a[3];
+    if (!f || !f.ok || !g || !g.ok) throw new Error((f && f.error) || (g && g.error) || 'No answer from the server');
+    return L.applySignature(L.b64ToBytes(f.pdf), { who: 'agent', place: cfg.agent.place, date: new Date(now), sigPng: L.b64ToBytes(cfg.signature) }).then(function (bytes) {
+      return L.appendAudit(bytes, ctAuditLines(g.contract, now));
+    });
+  }).then(function (bytes) {
+    return ctPost({ action: 'contractFinal', contractToken: c.token, user: ctWho(), finalPdf: L.bytesToB64(bytes) });
+  }).then(function (r) {
+    _ctBusy = false;
+    if (r && r.ok) {
+      ctLoadList().then(function () { ctManage(c.token); setTimeout(function () { ctMsg('Done. E-mailed to: ' + escHtml((r.mailed || []).join(', ') || 'nobody') + (r.ownerHasEmail ? '' : ' (no owner e-mail held: send the copy on WhatsApp from OPEN FINAL COPY)') + ((r.failed || []).length ? ' \u00B7 FAILED: ' + escHtml(r.failed.join('; ')) : '')); }, 700); });
+    } else ctMsg(escHtml((r && r.error) || 'No answer from the server.'), true);
+  }).catch(function (e) { _ctBusy = false; ctMsg('Not done: ' + escHtml(e.message || 'no answer from the server') + '. Open the contract again and check before trying again.', true); });
 }
 
 // ── Memory panel (notes Johan and Luanne have taught Jarvis) ──
