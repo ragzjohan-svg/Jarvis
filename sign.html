@@ -43,8 +43,9 @@
       <label for="fname">Your full name</label><input type="text" id="fname" autocomplete="name">
       <label for="place">Town where you are signing now</label><input type="text" id="place" autocomplete="address-level2">
       <div id="emailBox" style="display:none;"><label for="email">Your e-mail address (the code is sent here)</label><input type="email" id="email" autocomplete="email"></div>
-      <div class="row" style="margin-top:12px;"><button class="plain" id="codeBtn">E-mail me a code</button><span id="codeInfo" class="small"></span></div>
-      <label for="code">The 6-digit code</label><input type="tel" id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+      <p id="noCodeNote" class="small" style="display:none;">You opened this from your own e-mail, so you do not need a code.</p>
+      <div class="row" id="codeRow" style="margin-top:12px;"><button class="plain" id="codeBtn">E-mail me a code</button><span id="codeInfo" class="small"></span></div>
+      <label for="code" id="codeLbl">The 6-digit code</label><input type="tel" id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
       <label>Your signature</label>
       <div class="tabs row" style="margin-bottom:6px;"><button class="plain on" id="tabDraw">Draw</button><button class="plain" id="tabType">Type</button><button class="plain" id="clearPad">Clear</button></div>
       <canvas id="pad" width="900" height="300"></canvas>
@@ -60,13 +61,13 @@
 (function () {
   'use strict';
   var BACKEND = 'https://script.google.com/macros/s/AKfycbyK2EhkwwKQJhl_1A4ZxZwc-XYXHVk0P7NNPiJ8RFcUK7sWnxgGKCnLlglU7Yg5MKdz/exec';
-  var C = window.IVAContract, T = (new URLSearchParams(location.search).get('t') || '').trim();
+  var C = window.IVAContract, Q = new URLSearchParams(location.search), T = (Q.get('t') || '').trim(), K = (Q.get('k') || '').trim();
   var $ = function (id) { return document.getElementById(id); };
-  var data = null, bytes = null, mode = 'draw', drawing = false, hasInk = false, readSent = false, busy = false;
+  var noCode = false, data = null, bytes = null, mode = 'draw', drawing = false, hasInk = false, readSent = false, busy = false;
 
   function dev() { return { ua: navigator.userAgent || '', lang: navigator.language || '', tz: (Intl.DateTimeFormat().resolvedOptions().timeZone || ''), screen: screen.width + 'x' + screen.height }; }
   function post(obj) {
-    obj.t = T; obj.dev = dev();
+    obj.t = T; obj.k = K; obj.dev = dev();
     return fetch(BACKEND, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(obj) }).then(function (r) { return r.json(); });
   }
   function show(title, text, cls) { $('doc').style.display = 'none'; $('state').style.display = 'block'; $('state').innerHTML = '<h2 class="' + (cls || '') + '"></h2><p></p>'; $('state').querySelector('h2').textContent = title; $('state').querySelector('p').textContent = text || ''; }
@@ -82,6 +83,7 @@
       if (h !== r.sha) { show('Please try again', 'The agreement did not load correctly. Please reload this page, or tell IVA.', 'bad'); return; }
       $('state').style.display = 'none'; $('doc').style.display = 'block';
       $('fname').value = r.name || ''; if (!r.hasEmail) $('emailBox').style.display = 'block';
+      noCode = !!r.noCode; if (noCode) { $('codeRow').style.display = 'none'; $('codeLbl').style.display = 'none'; $('code').style.display = 'none'; $('emailBox').style.display = 'none'; $('noCodeNote').style.display = 'block'; }
       $('codeInfo').textContent = r.hasEmail ? 'Sent to ' + r.emailMasked : '';
       renderPdf();
     });
@@ -145,7 +147,7 @@
     if (!$('consent').checked) { msg('Please tick the box to agree.', true); return; }
     if (!name) { msg('Please type your full name.', true); return; }
     if (!place) { msg('Please type the town where you are signing.', true); return; }
-    if (code.length !== 6) { msg('Please type the 6-digit code from your e-mail.', true); return; }
+    if (!noCode && code.length !== 6) { msg('Please type the 6-digit code from your e-mail.', true); return; }
     var png = signaturePng(); if (!png) { msg('Please draw or type your signature.', true); return; }
     busy = true; $('signBtn').disabled = true; msg('Signing…');
     C.applySignature(bytes, { who: 'client', place: place, date: new Date(), sigPng: png }).then(function (out) {
