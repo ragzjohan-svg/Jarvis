@@ -6403,7 +6403,7 @@ function sellerSold(id) {
 var _ctMap = {}, _ctCfg = null, _ctTpl = null, _ctCur = null, _ctBusy = false;
 var CT_WORDS = { draft: 'Ready, not sent yet', sent: 'Sent, waiting for the owner', signed: 'Signed by the owner: needs your countersign', completed: 'Commission signed' };
 var CT_EV = { created: 'Prepared', emailed: 'E-mailed to the owner', shared: 'Link handed to the owner', opened: 'Owner opened the contract', readEnd: 'Owner read to the end',
-              consent: 'Owner ticked the agreement box', codeSent: 'One-time code e-mailed', codeOk: 'Code confirmed', codeWrong: 'Wrong code typed', signed: 'Owner SIGNED',
+              consent: 'Owner ticked the agreement box', codeSent: 'One-time code e-mailed', codeOk: 'Code confirmed', mailOk: 'Identity confirmed by the e-mailed link', codeWrong: 'Wrong code typed', signed: 'Owner SIGNED',
               completed: 'You countersigned', copies: 'Copies sent', cancelled: 'Cancelled' };
 
 function ctPost(obj) {
@@ -6622,7 +6622,7 @@ function ctAuditLines(c, now) {
   if (ev.filter(function (x) { return x.ev === 'opened'; }).length > 2) L.push({ t: '(The owner opened the contract ' + ev.filter(function (x) { return x.ev === 'opened'; }).length + ' times; the first and the last are listed.)' });
   L.push({ h: true, t: 'Owner signature' });
   L.push({ t: 'Signed as: ' + (ow.name || '') + ' \u00B7 Place: ' + (ow.place || '') + ' \u00B7 Signature type: ' + (ow.kind || '') });
-  L.push({ t: 'Identity confirmed with a one-time code sent to: ' + (ow.email || '') });
+  L.push({ t: ow.method === 'mail-link' ? 'Identity confirmed by the signing link e-mailed to: ' + (ow.email || '') + ' (the link was sent only to that address)' : 'Identity confirmed with a one-time code sent to: ' + (ow.email || '') });
   if (ow.dev) L.push({ t: 'Device reported by the browser: ' + (ow.dev.ua || '') + ' \u00B7 Language ' + (ow.dev.lang || '') + ' \u00B7 Time zone ' + (ow.dev.tz || '') + ' \u00B7 Screen ' + (ow.dev.screen || '') });
   return L;
 }
