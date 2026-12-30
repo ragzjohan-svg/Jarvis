@@ -72,7 +72,7 @@
     prop2:      { p: 1, x: 106, bottom: 127.0, w: 236 },
     payAmount:  { p: 1, x: 106, bottom: 306.5, w: 130 },
     clause1:    { p: 1, x: 342, bottom: 485.5, w: 64 },
-    clause4:    { p: 1, x: 263, bottom: 748.0, w: 94 },
+    clause4:    { p: 1, x: 271, bottom: 748.0, w: 86 },
     agentAddr:  { p: 1, x: 211, bottom: 554.7, w: 284 },
     agentTel:   { p: 1, x: 187, bottom: 568.4, w: 306 },
     agentMail:  { p: 1, x: 199, bottom: 582.3, w: 292 },
