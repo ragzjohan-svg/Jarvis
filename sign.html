@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>IVA: sign your agreement</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; background: #f2f4f7; color: #1b2330; }
+  header { background: #0d1120; color: #fff; padding: 14px 18px; font-weight: 700; letter-spacing: 2px; }
+  main { max-width: 760px; margin: 0 auto; padding: 14px; }
+  .card { background: #fff; border-radius: 12px; padding: 16px; margin-bottom: 14px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+  h2 { margin: 0 0 6px; font-size: 1.05rem; }
+  p { line-height: 1.45; margin: 6px 0; }
+  .small { color: #5b6677; font-size: .85rem; }
+  #pages canvas { width: 100%; height: auto; display: block; margin: 0 auto 10px; border: 1px solid #d5dae1; background: #fff; }
+  label { display: block; font-size: .85rem; color: #3b4658; margin: 10px 0 4px; font-weight: 600; }
+  input[type=text], input[type=email], input[type=tel] { width: 100%; padding: 11px; font-size: 1rem; border: 1px solid #b9c1cd; border-radius: 8px; }
+  button { font-size: 1rem; padding: 12px 16px; border-radius: 8px; border: none; cursor: pointer; font-weight: 700; }
+  button.primary { background: #0a7d3c; color: #fff; }
+  button.plain { background: #e3e8ef; color: #1b2330; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .tabs button { padding: 8px 14px; font-size: .9rem; }
+  .tabs button.on { background: #0d1120; color: #fff; }
+  #pad { width: 100%; height: 170px; border: 1px dashed #7a8596; border-radius: 8px; background: #fff; touch-action: none; display: block; }
+  .msg { margin-top: 10px; font-weight: 600; }
+  .bad { color: #b3261e; } .good { color: #0a7d3c; }
+  .consent { display: flex; gap: 10px; align-items: flex-start; font-size: .95rem; margin-top: 8px; }
+  .consent input { width: 22px; height: 22px; margin-top: 2px; flex-shrink: 0; }
+</style>
+</head>
+<body>
+<header>IVA</header>
+<main>
+  <div id="state" class="card"><h2>Loading your agreement…</h2><p class="small">One moment.</p></div>
+  <div id="doc" style="display:none;">
+    <div class="card"><h2>1. Read the agreement</h2><p class="small">Scroll to the end. The signing box opens when you reach the last page.</p><div id="pages"></div><div id="endMark"></div><p id="pdfFallback" class="small"></p></div>
+    <div class="card" id="signBox" style="display:none;">
+      <h2>2. Sign</h2>
+      <div class="consent"><input type="checkbox" id="consent"><label for="consent" style="margin:0;font-weight:400;">I have read the whole agreement and I agree to it. I understand that signing here on my phone or computer has the same effect as signing on paper.</label></div>
+      <label for="fname">Your full name</label><input type="text" id="fname" autocomplete="name">
+      <label for="place">Town where you are signing now</label><input type="text" id="place" autocomplete="address-level2">
+      <div id="emailBox" style="display:none;"><label for="email">Your e-mail address (the code is sent here)</label><input type="email" id="email" autocomplete="email"></div>
+      <div class="row" style="margin-top:12px;"><button class="plain" id="codeBtn">E-mail me a code</button><span id="codeInfo" class="small"></span></div>
+      <label for="code">The 6-digit code</label><input type="tel" id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+      <label>Your signature</label>
+      <div class="tabs row" style="margin-bottom:6px;"><button class="plain on" id="tabDraw">Draw</button><button class="plain" id="tabType">Type</button><button class="plain" id="clearPad">Clear</button></div>
+      <canvas id="pad" width="900" height="300"></canvas>
+      <div id="typeBox" style="display:none;"><input type="text" id="typed" placeholder="Type your name as your signature"></div>
+      <div class="row" style="margin-top:14px;"><button class="primary" id="signBtn">SIGN THE AGREEMENT</button></div>
+      <div id="msg" class="msg"></div>
+    </div>
+  </div>
+</main>
+<script src="contract-pdf.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+(function () {
+  'use strict';
+  var BACKEND = 'https://script.google.com/macros/s/AKfycbyK2EhkwwKQJhl_1A4ZxZwc-XYXHVk0P7NNPiJ8RFcUK7sWnxgGKCnLlglU7Yg5MKdz/exec';
+  var C = window.IVAContract, T = (new URLSearchParams(location.search).get('t') || '').trim();
+  var $ = function (id) { return document.getElementById(id); };
+  var data = null, bytes = null, mode = 'draw', drawing = false, hasInk = false, readSent = false, busy = false;
+
+  function dev() { return { ua: navigator.userAgent || '', lang: navigator.language || '', tz: (Intl.DateTimeFormat().resolvedOptions().timeZone || ''), screen: screen.width + 'x' + screen.height }; }
+  function post(obj) {
+    obj.t = T; obj.dev = dev();
+    return fetch(BACKEND, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(obj) }).then(function (r) { return r.json(); });
+  }
+  function show(title, text, cls) { $('doc').style.display = 'none'; $('state').style.display = 'block'; $('state').innerHTML = '<h2 class="' + (cls || '') + '"></h2><p></p>'; $('state').querySelector('h2').textContent = title; $('state').querySelector('p').textContent = text || ''; }
+  function msg(t, bad) { var m = $('msg'); m.className = 'msg ' + (bad ? 'bad' : 'good'); m.textContent = t || ''; }
+
+  if (!/^[a-f0-9]{32}$/.test(T)) { show('This link is not valid', 'Please ask IVA to send it again.'); return; }
+
+  post({ action: 'signGet' }).then(function (r) {
+    if (!r || !r.ok) { show('Not available', (r && r.error) || 'Please try again in a minute, or ask IVA.'); return; }
+    if (r.state === 'done') { show('Already signed', 'Thank you ' + r.name + '. This agreement has been signed already. If you need your copy, please ask IVA.', 'good'); return; }
+    data = r; bytes = C.b64ToBytes(r.pdf);
+    return C.sha256Hex(bytes).then(function (h) {
+      if (h !== r.sha) { show('Please try again', 'The agreement did not load correctly. Please reload this page, or tell IVA.', 'bad'); return; }
+      $('state').style.display = 'none'; $('doc').style.display = 'block';
+      $('fname').value = r.name || ''; if (!r.hasEmail) $('emailBox').style.display = 'block';
+      $('codeInfo').textContent = r.hasEmail ? 'Sent to ' + r.emailMasked : '';
+      renderPdf();
+    });
+  }).catch(function () { show('No connection', 'Please check your internet and reload this page.'); });
+
+  function renderPdf() {
+    var link = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    $('pdfFallback').innerHTML = 'Trouble reading it here? <a href="' + link + '" target="_blank" rel="noopener">Open the agreement as a PDF</a>.';
+    function openBox() { $('signBox').style.display = 'block'; if (!readSent) { readSent = true; post({ action: 'signEvent', ev: 'readEnd' }); } }
+    if (!window.pdfjsLib) { openBox(); return; }
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    pdfjsLib.getDocument({ data: bytes.slice() }).promise.then(function (pdf) {
+      var chain = Promise.resolve();
+      for (var i = 1; i <= pdf.numPages; i++) (function (n) {
+        chain = chain.then(function () { return pdf.getPage(n).then(function (pg) {
+          var vp = pg.getViewport({ scale: 1.6 }), cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height;
+          $('pages').appendChild(cv); return pg.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+        }); });
+      })(i);
+      return chain;
+    }).then(function () {
+      var io = new IntersectionObserver(function (en) { if (en[0].isIntersecting) { openBox(); io.disconnect(); } }, { threshold: 0.01 });
+      io.observe($('endMark'));
+    }).catch(function () { $('pdfFallback').innerHTML += ' <b>The preview could not be drawn; use the PDF link above, read it, then sign below.</b>'; openBox(); });
+  }
+
+  // signature pad
+  var pad = $('pad'), ctx = pad.getContext('2d');
+  ctx.lineWidth = 5; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#0d1a6b';
+  function pt(e) { var r = pad.getBoundingClientRect(); return { x: (e.clientX - r.left) * pad.width / r.width, y: (e.clientY - r.top) * pad.height / r.height }; }
+  pad.addEventListener('pointerdown', function (e) { if (mode !== 'draw') return; drawing = true; pad.setPointerCapture(e.pointerId); var p = pt(e); ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x + .1, p.y + .1); ctx.stroke(); hasInk = true; });
+  pad.addEventListener('pointermove', function (e) { if (!drawing) return; var p = pt(e); ctx.lineTo(p.x, p.y); ctx.stroke(); });
+  ['pointerup', 'pointercancel'].forEach(function (n) { pad.addEventListener(n, function () { drawing = false; }); });
+  function clearPad() { ctx.clearRect(0, 0, pad.width, pad.height); hasInk = false; }
+  $('clearPad').onclick = function () { clearPad(); $('typed').value = ''; };
+  $('tabDraw').onclick = function () { mode = 'draw'; $('tabDraw').className = 'plain on'; $('tabType').className = 'plain'; pad.style.display = 'block'; $('typeBox').style.display = 'none'; };
+  $('tabType').onclick = function () { mode = 'type'; $('tabType').className = 'plain on'; $('tabDraw').className = 'plain'; pad.style.display = 'none'; $('typeBox').style.display = 'block'; $('typed').value = $('typed').value || $('fname').value; };
+
+  function signaturePng() {
+    if (mode === 'draw') return hasInk ? C.canvasToPng(pad) : null;
+    var t = $('typed').value.trim(); if (!t) return null;
+    var cv = document.createElement('canvas'); cv.width = 900; cv.height = 240; var c = cv.getContext('2d');
+    c.fillStyle = '#0d1a6b'; c.font = 'italic 110px "Brush Script MT","Segoe Script","Snell Roundhand",cursive'; c.textBaseline = 'middle'; c.fillText(t, 20, 120, 860);
+    return C.canvasToPng(cv);
+  }
+
+  $('codeBtn').onclick = function () {
+    var em = $('email').value.trim();
+    if (!data.hasEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(em)) { msg('Please type your e-mail address first.', true); return; }
+    $('codeBtn').disabled = true; msg('Sending the code…');
+    post({ action: 'signCode', email: em }).then(function (r) {
+      if (r && r.ok) { msg('Code sent to ' + r.emailMasked + '. Check your e-mail (and the spam folder).'); setTimeout(function () { $('codeBtn').disabled = false; }, 30000); }
+      else { msg((r && r.error) || 'The code could not be sent.', true); $('codeBtn').disabled = false; }
+    }).catch(function () { msg('No connection. Please try again.', true); $('codeBtn').disabled = false; });
+  };
+  $('consent').onchange = function () { if (this.checked) post({ action: 'signEvent', ev: 'consent' }); };
+
+  $('signBtn').onclick = function () {
+    if (busy) return;
+    var name = $('fname').value.trim(), place = $('place').value.trim(), code = $('code').value.replace(/\D/g, '');
+    if (!$('consent').checked) { msg('Please tick the box to agree.', true); return; }
+    if (!name) { msg('Please type your full name.', true); return; }
+    if (!place) { msg('Please type the town where you are signing.', true); return; }
+    if (code.length !== 6) { msg('Please type the 6-digit code from your e-mail.', true); return; }
+    var png = signaturePng(); if (!png) { msg('Please draw or type your signature.', true); return; }
+    busy = true; $('signBtn').disabled = true; msg('Signing…');
+    C.applySignature(bytes, { who: 'client', place: place, date: new Date(), sigPng: png }).then(function (out) {
+      return post({ action: 'signSubmit', code: code, place: place, signedName: name, sigKind: mode === 'draw' ? 'drawn' : 'typed', consent: true, signedPdf: C.bytesToB64(out) });
+    }).then(function (r) {
+      if (r && r.ok) { show('Signed. Thank you.', 'Your signature is saved. IVA will countersign, and you will get the finished copy by e-mail.', 'good'); }
+      else { busy = false; $('signBtn').disabled = false; msg((r && r.error) || 'It did not go through. Please try again.', true); }
+    }).catch(function (e) { busy = false; $('signBtn').disabled = false; msg('It did not go through (' + (e && e.message ? e.message : 'no connection') + '). Please try again.', true); });
+  };
+})();
+</script>
+</body>
+</html>
