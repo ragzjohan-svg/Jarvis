@@ -395,6 +395,15 @@
 
 <main>
 
+  <!-- DAILY VERSE (added 31 Dec 2026): shown after sign-in, read out loud once on the first open of the day -->
+  <div id="verseBar" style="display:none;width:100%;max-width:560px;margin:0 auto 10px;padding:8px 14px;border:1px solid rgba(212,175,55,0.25);border-radius:10px;background:rgba(7,26,61,0.55);text-align:center;position:relative;z-index:2;">
+    <div id="verseText" style="font-size:0.82rem;line-height:1.4;color:#e8eaf0;font-style:italic;"></div>
+    <div style="display:flex;justify-content:center;align-items:center;gap:12px;margin-top:5px;">
+      <span id="verseRef" style="font-family:'Orbitron',sans-serif;font-size:0.58rem;letter-spacing:2px;color:var(--gold);"></span>
+      <button onclick="verseReplay()" style="background:none;border:1px solid rgba(212,175,55,0.45);color:var(--gold);font-family:'Orbitron',sans-serif;font-size:0.55rem;letter-spacing:2px;padding:3px 9px;border-radius:6px;cursor:pointer;">LISTEN</button>
+    </div>
+  </div>
+
   <!-- RADIAL STAGE -->
   <div class="radial-stage" id="radialStage">
 
@@ -925,6 +934,7 @@ function setUser(user) {
     }
     document.getElementById('responseBody').textContent = briefText;
     speak(briefText);
+    verseDaily();   // verse card, read out loud after the briefing on the first open of the day
 
     // Start the live polling loop now that we have a baseline snapshot
     _startLiveAlertPolling();
@@ -933,6 +943,7 @@ function setUser(user) {
     var fallback = 'Good ' + tod + ', ' + jarvisUserTitle + '. Ready to get started — could not reach all systems right now.';
     document.getElementById('responseBody').textContent = fallback;
     speak(fallback);
+    verseDaily();
     _startLiveAlertPolling();   // still start polling even if startup fetch failed
   });
 }
@@ -2325,6 +2336,7 @@ function handleCommand(text){
   // ── MEMORY (remember / forget / what do you remember) ──
   if (handleMemoryVoice(text)) return;
   if (usageIntent(t)) { handleUsage(text); return; }
+  if (verseIntent(t)) { handleVerse(text); return; }
 
   // ── EMAIL (approve-before-send, inbox) ──
   if (handleEmailVoice(text)) return;
@@ -3648,6 +3660,53 @@ function vidPollLoop(st) {
     return vidPollLoop(st);
   });
 }
+// ── DAILY VERSE (added 31 Dec 2026) ──────────────────────────────────────────
+// A verse card shows after sign-in. The server decides whether this is the first open of the day (04:00 to 04:00,
+// any device): only then it is read out loud, after the startup briefing. LISTEN reads it again. Say or type
+// "verse of the day" or "bible verse" to hear it. Numbers and text come from the server (action verseToday).
+var _verse = null;
+
+function verseIntent(t) { return /\b(bible verse|verse of the day|verse for today|today'?s verse|read (me )?(the|a) verse)\b/.test(String(t || '')); }
+
+function verseSpokenRef_(ref) {
+  var m = /^(.+?) (\d+):(\d+)(?:-(\d+))?$/.exec(String(ref || ''));
+  if (!m) return String(ref || '');
+  return m[1] + ' chapter ' + m[2] + (m[4] ? ', verses ' + m[3] + ' to ' + m[4] : ', verse ' + m[3]);
+}
+function verseSpokenText_(v) { return 'Verse of the day. ' + v.text + ' ' + verseSpokenRef_(v.ref) + '.'; }
+
+function verseShow_(v) {
+  var bar = document.getElementById('verseBar');
+  if (!bar) return;
+  if (!v || !v.ok) { bar.style.display = 'none'; return; }
+  document.getElementById('verseText').textContent = v.text;
+  document.getElementById('verseRef').textContent = v.ref + ' (KJV)';
+  bar.style.display = 'block';
+}
+
+// Called once after sign-in (setUser). Shows the card; reads it out loud only if the server says this is the first open today.
+function verseDaily() {
+  if (!jarvisToken) return;
+  callBackend('verseToday&claim=1').then(function (v) {
+    if (!v || !v.ok) { verseShow_(null); return; }
+    _verse = v;
+    verseShow_(v);
+    if (v.first) speak(verseSpokenText_(v));
+  }).catch(function () { verseShow_(null); });
+}
+
+function verseReplay() { if (_verse) speakNow(verseSpokenText_(_verse)); }
+
+function handleVerse(text) {
+  setOrbState('thinking');
+  document.getElementById('responseBody').textContent = 'Finding today\u2019s verse\u2026';
+  callBackend('verseToday').then(function (v) {
+    if (!v || !v.ok) { respond('I could not get the verse right now, ' + jarvisUserTitle + '.', text); return; }
+    _verse = v; verseShow_(v);
+    respond(verseSpokenText_(v), text);
+  }).catch(function () { respond('I could not get the verse right now, ' + jarvisUserTitle + '.', text); });
+}
+
 // ── USAGE LIGHT (added 29 Dec 2026) ──────────────────────────────────────────
 // The dot in the header shows the free-allowance light (green / amber / red). Tap it for today's numbers.
 // Say or type "usage" to hear it. Numbers come from the server (action getUsage).
