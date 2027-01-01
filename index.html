@@ -3057,6 +3057,12 @@ function adCardHtml(i, a) {
     h += '<div style="padding:8px 14px;background:#0d1a0d;border-bottom:1px solid #00d4ff22;"><a href="' + adEsc(a.watermarkedFolderUrl) + '" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:6px;background:rgba(0,180,80,0.14);border:1px solid #00b45088;color:#00e676;text-decoration:none;border-radius:6px;padding:5px 14px;font-size:0.75rem;font-weight:700;letter-spacing:1px;">📷 VIEW WATERMARKED PHOTOS</a></div>';
   }
   h += '<textarea id="ad-text-' + i + '" readonly style="width:100%;min-height:280px;background:#0d0d1a;color:#eee;border:none;padding:12px 14px;font-size:0.78rem;line-height:1.6;resize:vertical;font-family:monospace;box-sizing:border-box;"></textarea>';
+  if (a.itemId) {
+    h += '<div style="padding:8px 14px;background:#0d0d1a;border-top:1px solid #00d4ff22;display:flex;flex-wrap:wrap;align-items:center;gap:8px;">' +
+      adBtn('REWRITE AD FROM SHEET', 'adRewrite(' + i + ')', 'plain') +
+      '<span style="color:#789;font-size:0.72rem;flex:1;min-width:160px;">Changed this item on the Stock tab? Press this to rebuild the ad from it.</span>' +
+      '<div id="ad-rewrite-msg-' + i + '" style="width:100%;font-size:0.76rem;"></div></div>';
+  }
   h += '<div id="ad-copy-' + i + '" style="padding:10px 14px;background:#0d0d1a;border-top:1px solid #00d4ff22;"></div>';
   h += '</div>';
   return h;
@@ -3165,6 +3171,78 @@ function adConfirmPrice(i) {
   st.final = v; adStoreSet(st.itemId, v);
   adRefreshCard(i); adStartMedia(i);
   if (goesOut) adSendToPortal(i);
+}
+
+// ── REWRITE AD (added 1 Jan 2027) ─────────────────────────────────────────────
+// An ad is written once, when the stock comes in. If the item is then corrected on the Stock tab (a wrong note, a seller price pasted
+// into the notes), REWRITE AD FROM SHEET rebuilds that one ad from the current Stock row. Nothing is sent or posted by it.
+// A failed portal / Facebook / Instagram / website attempt says nothing about the new text, so those go back to "not sent yet".
+function adResetFailed_(st) {
+  if (!st) return;
+  if (st.portal && st.portal.state === 'failed') st.portal = null;
+  if (st.social && st.social.configured) {
+    if (st.social.fb && st.social.fb.status === 'failed') st.social.fb = { status: 'none', text: '' };
+    if (st.social.ig && st.social.ig.status === 'failed') st.social.ig = { status: 'none', text: '' };
+  }
+  if (st.website && st.website.status === 'failed') st.website = { status: 'none', text: '', shown: '' };
+}
+// True when the ad has already gone to the portal, Facebook, Instagram or the website
+function adGoneOut_(st) {
+  if (!st) return false;
+  var p = st.portal, s = st.social, w = st.website;
+  var hit = function (x) { return !!x && (x.status === 'ok' || x.status === 'already'); };
+  return !!((p && (p.state === 'sent' || p.state === 'stuck')) || (s && s.configured && (hit(s.fb) || hit(s.ig))) || hit(w));
+}
+// What Johan is told after the server answers. opts: { sent: the ad already went out, final: the final price is confirmed }
+function adRewriteMsg_(res, opts) {
+  opts = opts || {};
+  if (!res || !res.ok) return { ok: false, text: (res && res.error) || 'Could not rewrite the ad.' };
+  var t = res.changed ? 'Ad rewritten from the Stock tab.' : 'Nothing changed: the Stock tab gives the same ad.';
+  var rm = res.removed || [];
+  if (rm.length) t += ' Left out of the ad: ' + rm.map(function (r) { return '"' + r.line + '" (' + r.why + ')'; }).join('; ') + '.';
+  if (res.changed && opts.sent) t += ' The old text has already gone out: rewriting does not change what was sent.';
+  else if (res.changed && opts.final) t += ' Press SEND TO PORTAL when you are ready.';
+  else if (res.changed) t += ' Now confirm the final price.';
+  return { ok: true, text: t };
+}
+function adRewrite(i) {
+  var st = _adS[i], box = document.getElementById('ad-rewrite-msg-' + i);
+  if (!st || !st.itemId || !box || st.rewriting) return;
+  if (st.portal && st.portal.state === 'sending') { box.innerHTML = '<span style="color:#ffb74d;">Wait: the ad is being sent to the portal.</span>'; return; }
+  var sent = adGoneOut_(st);
+  if (sent && !confirm('This ad has already gone out (portal, Facebook, Instagram or the website).\n\nRewriting only changes the text here. It does not change what was sent.\n\nRewrite it anyway?')) return;
+  st.rewriting = true;
+  box.innerHTML = '<span style="color:#ffb74d;">Rewriting from the Stock tab\u2026</span>';
+  callBackend('rewriteAd&itemId=' + encodeURIComponent(st.itemId)).then(function (res) {
+    st.rewriting = false;
+    var m = adRewriteMsg_(res, { sent: sent, final: !!st.final });
+    if (res && res.ok) { st.ad.ad = res.text; adResetFailed_(st); adRefreshCard(i); }
+    box.innerHTML = '<span style="color:' + (m.ok ? '#00e676' : '#ff8a80') + ';">' + adEsc(m.text) + '</span>';
+  }).catch(function () {
+    st.rewriting = false;
+    box.innerHTML = '<span style="color:#ff8a80;">No answer from the server. Try again.</span>';
+  });
+}
+// DIAG: the rules above on examples. Returns a list of what failed (empty = all good).
+function adRewriteSelfTest() {
+  var bad = [];
+  try {
+    var m1 = adRewriteMsg_({ ok: false, error: 'boom' });
+    if (m1.ok || m1.text !== 'boom') bad.push('error message');
+    var m2 = adRewriteMsg_({ ok: true, changed: true, removed: [{ line: 'Selling Price: R270 000', why: 'a price' }] }, { final: true });
+    if (!m2.ok || m2.text.indexOf('Left out of the ad') < 0 || m2.text.indexOf('Selling Price') < 0 || m2.text.indexOf('SEND TO PORTAL') < 0) bad.push('changed message');
+    var m3 = adRewriteMsg_({ ok: true, changed: false, removed: [] }, {});
+    if (m3.text.indexOf('Nothing changed') < 0) bad.push('unchanged message');
+    var m4 = adRewriteMsg_({ ok: true, changed: true, removed: [] }, { sent: true, final: true });
+    if (m4.text.indexOf('already gone out') < 0) bad.push('already-sent message');
+    var st = { portal: { state: 'failed', text: 'x' }, social: { configured: true, fb: { status: 'failed', text: 'x' }, ig: { status: 'ok', text: 'done' } }, website: { status: 'failed', text: 'x', shown: '' } };
+    adResetFailed_(st);
+    if (st.portal !== null || st.social.fb.status !== 'none' || st.social.ig.status !== 'ok' || st.website.status !== 'none') bad.push('failed states');
+    if (adGoneOut_({ portal: { state: 'failed' } }) || !adGoneOut_({ portal: { state: 'sent' } }) || !adGoneOut_({ website: { status: 'already' } }) || adGoneOut_({})) bad.push('gone-out check');
+    if (adCardHtml(0, { title: 'T', itemId: 'ABCD1234' }).indexOf('adRewrite(0)') < 0) bad.push('button missing');
+    if (adCardHtml(0, { title: 'T' }).indexOf('adRewrite(') >= 0) bad.push('button on an ad with no item number');
+  } catch (e) { bad.push('error: ' + e.message); }
+  return bad;
 }
 
 // ── portal: the confirmed ad is sent by the server (once only, the server keeps the record) ──
@@ -4673,6 +4751,8 @@ function runDiagnostics() {
     lwInfo = ' · ' + lwNew.length + ' new and ' + lwCon.length + ' contacted leads to read · ' + lwN1 + ' with a contractor note, ' + lwN2 + ' with follow-up notes';
   }
   lines.push('LEAD READ-OUT      : ' + (lwSelf.length ? 'FAIL (' + lwSelf.join(', ') + ')' : 'OK — read-out, notes and voice commands pass' + lwInfo));
+  var arSelf; try { arSelf = adRewriteSelfTest(); } catch(e) { arSelf = ['error: ' + e.message]; }
+  lines.push('REWRITE AD         : ' + (arSelf.length ? 'FAIL (' + arSelf.join(', ') + ')' : 'OK — button, messages and reset of failed sends pass'));
   lines.push('─'.repeat(42));
   lines.push('BACKEND CONNECTIVITY — pinging endpoints…');
   content.textContent = lines.join('\n');
