@@ -404,6 +404,9 @@
     </div>
   </div>
 
+  <!-- LEAD READ-OUT (added 1 Jan 2027): the lead being read, with CALL and WHATSAPP buttons -->
+  <div id="leadWalkBar" style="display:none;width:100%;max-width:560px;margin:0 auto 10px;padding:10px 14px;border:1px solid rgba(0,212,255,0.35);border-radius:10px;background:rgba(7,26,61,0.7);text-align:center;position:relative;z-index:3;"></div>
+
   <!-- RADIAL STAGE -->
   <div class="radial-stage" id="radialStage">
 
@@ -1286,7 +1289,7 @@ if (SpeechRec) {
       isListening = false;
       try{ recognition.stop(); }catch(e){}
       const said = final.trim();
-      if(/^(stop|goodbye jarvis|bye jarvis|end conversation|that'?s all jarvis|stop listening)/i.test(said)){
+      if(/^(stop|goodbye jarvis|bye jarvis|end conversation|that'?s all jarvis|stop listening)/i.test(said) && !lwOwnsStop_(said)){
         endConversation(true);
         return;
       }
@@ -1406,6 +1409,7 @@ function _drainSpeakQueue() {
         isSpeaking = false;
         setOrbState('idle');
         if (conversationActive) unlockMicAfterCooldown();
+        if (typeof lwAfterSpeech === 'function') lwAfterSpeech();
       }
     };
 
@@ -1417,6 +1421,7 @@ function _drainSpeakQueue() {
         isSpeaking = false;
         setOrbState('idle');
         if (conversationActive) unlockMicAfterCooldown();
+        if (typeof lwAfterSpeech === 'function') lwAfterSpeech();
       }
     };
 
@@ -2332,6 +2337,9 @@ function handleCommand(text){
     runDiagnostics();
     return;
   }
+
+  // ── LEAD READ-OUT (read the leads one by one, then call or WhatsApp) ──
+  if (lwHandle(text, t)) return;
 
   // ── MEMORY (remember / forget / what do you remember) ──
   if (handleMemoryVoice(text)) return;
@@ -3707,6 +3715,328 @@ function handleVerse(text) {
   }).catch(function () { respond('I could not get the verse right now, ' + jarvisUserTitle + '.', text); });
 }
 
+// ── LEAD READ-OUT (added 1 Jan 2027) ─────────────────────────────────────────
+// Say "read the new leads", "show me the leads" or "call the lead": Jarvis reads the leads one after another
+// (newest first) and asks "call or WhatsApp?" after each one. If you stay silent it goes on to the next lead.
+// Say: call / WhatsApp / next / previous / repeat / read it all / go to lead 3 / stop / close.
+// It works the same for "contacted" leads. Jarvis never calls or sends anything by itself: CALL opens the phone's
+// dialer and WHATSAPP opens the chat, you press the green or call button yourself.
+// Both kinds of notes are read: the contractor's note (from the lead form) and your follow-up notes (the Comments column).
+var LW_IDLE_MS = 11000;     // silence after the question before it moves on by itself
+var LW_CAP = 10;            // after this many leads in a row it stops and asks
+var LW_NOTE_WORDS = 40;     // a note longer than this is cut when read out (the card shows it in full)
+var _lw = { active: false, status: 'new', list: [], idx: 0, phase: 'idle', timer: null, runReads: 0, pendingSpeak: false };
+
+// ---- pure helpers (tested by DIAG) ----
+function lwClip_(text, maxWords) {
+  var w = String(text == null ? '' : text).replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  if (w.length <= maxWords) return { text: w.join(' '), more: false };
+  return { text: w.slice(0, maxWords).join(' '), more: true };
+}
+function lwEnd_(s) { return String(s == null ? '' : s).replace(/[\s.!?,;:]+$/, ''); }
+function lwEntries_(s) {   // follow-up notes: one entry per line, oldest first, the [date time] in front removed
+  return String(s == null ? '' : s).split(/\r?\n/).map(function (x) { return x.replace(/^\s*\[[^\]]*\]\s*/, '').trim(); }).filter(Boolean);
+}
+function lwDigits_(phone) {   // 0821234567 -> "0 8 2, 1 2 3, 4 5 6 7": spoken digit by digit in groups
+  var d = String(phone == null ? '' : phone).replace(/[^0-9]/g, '');
+  if (!d) return '';
+  return [d.slice(0, 3), d.slice(3, 6), d.slice(6)].filter(Boolean).map(function (x) { return x.split('').join(' '); }).join(', ');
+}
+function lwAge_(l, now) {
+  now = now || new Date();
+  var ms = Number(l && l.tsMs) || 0;
+  if (!ms) return '';
+  var dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (ms >= dayStart) { var d = new Date(ms); return 'today at ' + (d.getHours() < 10 ? '0' : '') + d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes(); }
+  var days = Math.floor((dayStart - ms) / 86400000) + 1;
+  return days === 1 ? 'yesterday' : days + ' days ago';
+}
+function lwProduct_(product) {   // "Other" on its own is never read out: the notes say what it is
+  var p = String(product == null ? '' : product).trim();
+  if (!p) return { spoken: 'not given', other: false, rest: '' };
+  var m = /^other\b[\s:\-\u2013,.]*(.*)$/i.exec(p);
+  if (m) { var rest = m[1].trim(); return { spoken: rest ? 'other, ' + rest : 'other, see the notes', other: true, rest: rest }; }
+  return { spoken: p, other: false, rest: '' };
+}
+function lwSpeech_(l, pos, total, status, full, now) {
+  var p = [];
+  p.push((status === 'contacted' ? 'Contacted' : 'New') + ' lead ' + pos + ' of ' + total + '.');
+  var age = lwAge_(l, now);
+  p.push(lwEnd_(l.clientName || 'No client name') + ', sent in by ' + lwEnd_(leadWhoSent(l)) + (age ? ', ' + age : '') + '.');
+  p.push('Product: ' + lwEnd_(lwProduct_(l.product).spoken) + '.');
+  var ph = lwDigits_(l.clientPhone);
+  p.push(ph ? 'Number: ' + ph + '.' : 'There is no phone number.');
+  var cn = String(l.comments == null ? '' : l.comments).replace(/\s+/g, ' ').trim();
+  if (cn) {
+    var c = full ? { text: cn, more: false } : lwClip_(cn, LW_NOTE_WORDS);
+    p.push('The contractor\'s note says: ' + lwEnd_(c.text) + '.' + (c.more ? ' There is more on the card.' : ''));
+  }
+  var en = lwEntries_(l.adminNotes);
+  if (en.length) {
+    var use = full ? en : en.slice(-2);
+    var bits = use.map(function (x) {
+      var c2 = full ? { text: x, more: false } : lwClip_(x, LW_NOTE_WORDS);
+      return lwEnd_(c2.text) + (c2.more ? ' (more on the card)' : '');
+    });
+    p.push('Your follow-up notes say: ' + bits.join('. Then: ') + '.' + (!full && en.length > use.length ? ' There are ' + (en.length - use.length) + ' older notes on the card.' : ''));
+  }
+  return p.join(' ');
+}
+function lwAsk_(first, last) {
+  if (last) return 'That is the last lead. Call or WhatsApp?';
+  return first ? 'Do you want to call the lead or WhatsApp the lead?' : 'Call, WhatsApp, or next?';
+}
+
+var LW_NUMS_ = { one: 1, first: 1, '1st': 1, two: 2, second: 2, '2nd': 2, three: 3, third: 3, '3rd': 3, four: 4, fourth: 4, '4th': 4,
+  five: 5, fifth: 5, '5th': 5, six: 6, sixth: 6, '6th': 6, seven: 7, seventh: 7, '7th': 7, eight: 8, eighth: 8, '8th': 8,
+  nine: 9, ninth: 9, '9th': 9, ten: 10, tenth: 10, '10th': 10 };
+var LW_NUMRE_ = '(\\d+|one|two|three|four|five|six|seven|eight|nine|ten|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|1st|2nd|3rd|\\d+th)';
+function lwNum_(w) { w = String(w).toLowerCase(); return /^\d+$/.test(w) ? parseInt(w, 10) : (LW_NUMS_[w] || 0); }
+function lwNorm_(t) {
+  t = String(t == null ? '' : t).toLowerCase().trim().replace(/^(?:hey |hi |ok |okay )?jarvis[\s,:.!-]*/, '');
+  t = t.replace(/^(?:(?:please|ok|okay|yes|yeah|yep|and|then|now|let'?s|lets|i want to|i'?d like to|i would like to|can you|could you|would you)\s+)+/, '');
+  return t.replace(/[.!?,\s]+$/, '').trim();
+}
+// A command while the reading is open. Anchored on purpose: "call Luanne" or any other sentence is not taken.
+function lwCommand_(t, phase) {
+  var n = lwNorm_(t), m;
+  if (/^(stop|stop it|stop there|stop reading|pause|hold on|wait|hang on|one second)$/.test(n)) return { cmd: 'stop' };
+  if (/^(next|skip|next one|next lead|next client|skip this|skip that|skip it|skip him|skip her|go on|carry on|continue|keep going|move on|go to the next|go to the next one|go to the next lead)$/.test(n)) return { cmd: 'next' };
+  if (phase === 'paused' && /^(yes|yeah|yep|ok|okay|sure)$/.test(n)) return { cmd: 'next' };
+  if (/^(previous|previous one|previous lead|go back|back|the one before|go to the previous|go to the previous one|go to the previous lead|last one)$/.test(n)) return { cmd: 'prev' };
+  if (/^(repeat|again|repeat that|repeat it|say that again|say it again|read it again|read that again|read the lead again|read him again|read her again)$/.test(n)) return { cmd: 'repeat' };
+  if (/^(read (?:it |that |the lead |the notes |the note |him |her )?(?:all|everything|in full|fully)|read (?:the )?(?:full|whole) (?:lead|notes?)|read all (?:of it|the notes)|read everything|full notes|all the notes|everything)$/.test(n)) return { cmd: 'full' };
+  if (/^(?:call|phone|ring|dial)(?: (?:the|this|that))?(?: (?:lead|client|buyer|person|him|her|them|number|guy|lady|customer))?(?: now)?$/.test(n)) return { cmd: 'call' };
+  if (/^(?:whats ?app|what'?s ?app|message|text)(?: (?:the|this|that))?(?: (?:lead|client|buyer|person|him|her|them|customer))?(?: now)?$/.test(n) ||
+      /^send (?:him |her |them )?a (?:whats ?app|what'?s ?app|message)(?: to (?:him|her|them|the lead))?$/.test(n)) return { cmd: 'wa' };
+  if (/^(close|close it|close the lead|close the leads|close the card|done|finished|finish|exit|enough|that'?s enough|that'?s all|end|cancel|never ?mind)$/.test(n)) return { cmd: 'close' };
+  var re = [
+    new RegExp('^(?:go to|jump to|open|read|show|take me to)\\s+(?:the\\s+)?(?:lead\\s+)?(?:number\\s+|no\\.?\\s*|#)?' + LW_NUMRE_ + '(?:\\s+(?:one|lead))?$'),
+    new RegExp('^(?:the\\s+)?(?:lead\\s+)?(?:number|no\\.?|#)\\s*' + LW_NUMRE_ + '$'),
+    new RegExp('^(?:the\\s+)?' + LW_NUMRE_ + '\\s+(?:one|lead)$'),
+    new RegExp('^lead\\s+' + LW_NUMRE_ + '$')
+  ];
+  for (var i = 0; i < re.length; i++) { m = re[i].exec(n); if (m) { var k = lwNum_(m[1]); if (k) return { cmd: 'goto', n: k }; } }
+  return null;
+}
+// Starting the reading. Questions that the normal lead lists answer ("how many", "today", "list") are left to them.
+function lwStartIntent_(t) {
+  var n = lwNorm_(t);
+  if (/how many|\blist\b|today|yesterday|this week|this month|contractor|agent|performance|e-?mail|\bmail\b|\bwon\b|\blost\b|commission|invoice|\bwhy\b|advice|\bper\b|\bcount\b|\bany\b/.test(n)) return null;
+  var lead = '(?:leads?|leeds?|leen)';
+  if (!new RegExp('^(?:read|go through|run through|walk me through|walk through|show)\\b.*\\b' + lead + '\\b').test(n) &&
+      !new RegExp('^(?:call|phone|ring|dial|whats ?app|what\'?s ?app|message|text)\\b.*\\b' + lead + '\\b').test(n)) return null;
+  return { status: /\bcontacted\b|\bin progress\b/.test(n) ? 'contacted' : 'new' };
+}
+// While the reading is open a bare "stop" freezes it; the globe's own "stop" would end the whole conversation
+function lwOwnsStop_(said) { return !!(_lw.active && /^(stop|pause)( it| there| reading)?\W*$/i.test(String(said || '').trim())); }
+
+// ---- timer and speech ----
+function lwClearTimer_() { if (_lw.timer) { clearTimeout(_lw.timer); _lw.timer = null; } }
+function lwTimerStart_(ms) {
+  lwClearTimer_();
+  if (!conversationActive) return;          // typed or tapped: no automatic moving on
+  _lw.timer = setTimeout(function () {
+    _lw.timer = null;
+    if (!_lw.active || _lw.phase !== 'asking' || !conversationActive) return;
+    if (isSpeaking || _speakBusy || _speakQueue.length || _lw.pendingSpeak) { lwTimerStart_(2500); return; }
+    lwNext_(true);
+  }, ms);
+}
+// Called when the speech queue has run empty (see _drainSpeakQueue): the question has been asked, now wait
+function lwAfterSpeech() {
+  if (!_lw.active || _lw.phase !== 'asking' || _lw.pendingSpeak) return;
+  lwTimerStart_(LW_IDLE_MS);
+}
+function lwSpeak_(a, b) {
+  var go = function () { _lw.pendingSpeak = false; if (a) speak(a); if (b) speak(b); };
+  _lw.pendingSpeak = true;
+  if (isSpeaking || _speakBusy || (window.speechSynthesis && window.speechSynthesis.speaking)) {
+    _speakQueue = []; _speakBusy = false;
+    try { window.speechSynthesis.cancel(); } catch (e) {}
+    setTimeout(go, 300);
+  } else { go(); }
+}
+function lwSilence_() {   // stop talking right now (the STOP button)
+  _speakQueue = []; _speakBusy = false; _lw.pendingSpeak = false;
+  try { window.speechSynthesis.cancel(); } catch (e) {}
+  isSpeaking = false;
+  setOrbState(conversationActive ? 'listening' : 'idle');
+}
+
+// ---- the card ----
+function lwRender_() {
+  var bar = document.getElementById('leadWalkBar');
+  if (!bar) return;
+  if (!_lw.active || !_lw.list.length) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
+  var l = _lw.list[_lw.idx] || {}, total = _lw.list.length, pos = _lw.idx + 1;
+  var tel = String(l.clientPhone || '').replace(/[^0-9+]/g, ''), wa = buyerWaLink(l.clientPhone);
+  var pr = lwProduct_(l.product);
+  var b = 'display:inline-block;text-decoration:none;border-radius:7px;padding:8px 11px;font-size:0.68rem;font-weight:700;letter-spacing:1px;cursor:pointer;font-family:inherit;';
+  var box = 'margin-top:6px;padding:6px 9px;border-radius:7px;background:rgba(0,0,0,0.25);font-size:0.78rem;line-height:1.4;color:#e8eaf0;white-space:pre-wrap;max-height:110px;overflow:auto;text-align:left;';
+  var lab = 'font-family:\'Orbitron\',sans-serif;font-size:0.52rem;letter-spacing:2px;color:#94a3b8;margin-top:8px;text-align:left;';
+  var h = '<div style="font-family:\'Orbitron\',sans-serif;font-size:0.6rem;letter-spacing:2px;color:var(--gold);">' +
+          (_lw.status === 'contacted' ? 'CONTACTED' : 'NEW') + ' LEAD ' + pos + ' OF ' + total + (_lw.phase === 'done' ? ' \u00b7 END OF LIST' : _lw.phase === 'paused' ? ' \u00b7 PAUSED' : '') + '</div>';
+  h += '<div style="font-size:1.05rem;font-weight:700;color:#fff;margin-top:5px;">' + escHtml(l.clientName || 'No client name') + '</div>';
+  h += '<div style="font-size:0.78rem;color:#00d4ff;margin-top:2px;">sent in by ' + escHtml(leadWhoSent(l)) + (l.timestamp ? ' \u00b7 ' + escHtml(l.timestamp) : '') + '</div>';
+  h += '<div style="font-size:0.85rem;color:#e2e8f0;margin-top:6px;">' + escHtml(pr.other ? 'Other' + (pr.rest ? ': ' + pr.rest : ' (see the notes)') : pr.spoken) + '</div>';
+  h += '<div style="font-size:0.9rem;color:#fff;margin-top:3px;letter-spacing:1px;">' + (escHtml(l.clientPhone) || '<span style="color:#f87171;">no phone number</span>') + '</div>';
+  if (String(l.comments || '').trim()) h += '<div style="' + lab + '">CONTRACTOR\'S NOTE</div><div style="' + box + '">' + escHtml(String(l.comments).trim()) + '</div>';
+  if (lwEntries_(l.adminNotes).length) h += '<div style="' + lab + '">YOUR FOLLOW-UP NOTES</div><div style="' + box + '">' + escHtml(String(l.adminNotes).trim()) + '</div>';
+  h += '<div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:10px;">';
+  h += '<button onclick="lwBtn(\'prev\')" style="' + b + 'background:rgba(148,163,184,0.12);border:1px solid #94a3b866;color:#cbd5e1;">PREV</button>';
+  h += '<button onclick="lwBtn(\'next\')" style="' + b + 'background:rgba(148,163,184,0.12);border:1px solid #94a3b866;color:#cbd5e1;">NEXT</button>';
+  if (tel) h += '<a href="tel:' + escHtml(tel) + '" onclick="lwTapped_()" style="' + b + 'background:rgba(0,212,255,0.14);border:1px solid #00d4ff66;color:#00d4ff;">CALL</a>';
+  if (wa) h += '<a href="' + escHtml(wa) + '" target="_blank" rel="noopener" onclick="lwTapped_()" style="' + b + 'background:rgba(34,197,94,0.14);border:1px solid #22c55e66;color:#22c55e;">WHATSAPP</a>';
+  h += '<button onclick="lwBtn(\'full\')" style="' + b + 'background:rgba(212,175,55,0.12);border:1px solid rgba(212,175,55,0.45);color:var(--gold);">READ ALL</button>';
+  h += '<button onclick="lwBtn(\'stop\')" style="' + b + 'background:rgba(248,113,113,0.12);border:1px solid #f8717166;color:#f87171;">STOP</button>';
+  h += '<button onclick="lwBtn(\'close\')" style="' + b + 'background:rgba(148,163,184,0.08);border:1px solid #94a3b855;color:#94a3b8;">CLOSE</button>';
+  h += '</div>';
+  bar.innerHTML = h;
+  bar.style.display = 'block';
+  try { bar.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) {}
+  document.getElementById('responseBody').textContent = (_lw.status === 'contacted' ? 'Contacted' : 'New') + ' lead ' + pos + ' of ' + total + ': ' + (l.clientName || 'no client name') + ' (' + leadWhoSent(l) + ')';
+}
+function lwTapped_() { lwClearTimer_(); _lw.phase = 'acted'; _lw.runReads = 0; }
+
+// ---- the flow ----
+function lwRead_(full, first) {
+  lwClearTimer_();
+  var l = _lw.list[_lw.idx];
+  if (!l) return;
+  var total = _lw.list.length, pos = _lw.idx + 1;
+  _lw.phase = 'asking';
+  lwRender_();
+  lwSpeak_(lwSpeech_(l, pos, total, _lw.status, !!full, new Date()), lwAsk_(first, pos === total));
+}
+function lwStart(status, userSaid) {
+  setOrbState('thinking');
+  document.getElementById('responseBody').textContent = 'Getting the ' + status + ' leads\u2026';
+  jarvisCacheAt.leads = 0;   // always the live sheet
+  jarvisGetFresh('leads', 'getLeads', 8000).then(function (data) {
+    var all = (data && !data.error && data.leads) ? data.leads : null;
+    if (!all) { respond('I could not get the leads right now, ' + jarvisUserTitle + '.', userSaid); return; }
+    var list = all.filter(function (l) { return leadStatusKey(l) === status; })
+                  .sort(function (a, b) { return (Number(b.tsMs) || 0) - (Number(a.tsMs) || 0); });
+    if (!list.length) { lwClose_(false); respond('There are no ' + status + ' leads, ' + jarvisUserTitle + '.', userSaid); return; }
+    lwClearTimer_();
+    _lw.active = true; _lw.status = status; _lw.list = list; _lw.idx = 0; _lw.runReads = 1; _lw.phase = 'asking';
+    lwRead_(false, true);
+  }).catch(function () { respond('I could not get the leads right now, ' + jarvisUserTitle + '.', userSaid); });
+}
+function lwNext_(auto) {
+  if (_lw.idx >= _lw.list.length - 1) { lwFinish_(); return; }
+  if (auto && _lw.runReads >= LW_CAP) {
+    _lw.phase = 'paused'; lwRender_();
+    lwSpeak_('There are ' + (_lw.list.length - 1 - _lw.idx) + ' more leads. Say next to continue.');
+    return;
+  }
+  _lw.idx++; _lw.runReads++;
+  lwRead_(false, false);
+}
+function lwFinish_() {
+  _lw.phase = 'done'; lwClearTimer_(); lwRender_();
+  lwSpeak_('That was the last lead, ' + jarvisUserTitle + '.');
+}
+function lwAct_(kind) {
+  var l = _lw.list[_lw.idx];
+  if (!l) return;
+  lwClearTimer_();
+  var tel = String(l.clientPhone || '').replace(/[^0-9+]/g, '');
+  if (!tel) { lwSpeak_('There is no phone number on this lead.'); return; }
+  var url = kind === 'call' ? 'tel:' + tel : buyerWaLink(l.clientPhone);
+  _lw.phase = 'acted'; lwRender_();
+  lwSpeak_((kind === 'call' ? 'Calling ' : 'Opening WhatsApp for ') + (l.clientName || 'the lead') + '. If it does not open, tap the button on the card.');
+  setTimeout(function () {
+    try {
+      var a = document.createElement('a');
+      a.href = url; a.rel = 'noopener'; if (kind !== 'call') a.target = '_blank';
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    } catch (e) {}
+  }, 2600);
+}
+function lwClose_(say) {
+  lwClearTimer_();
+  var was = _lw.active;
+  _lw.active = false; _lw.list = []; _lw.idx = 0; _lw.phase = 'idle'; _lw.runReads = 0;
+  lwRender_();
+  if (was && say) lwSpeak_('Okay, closed.');
+}
+function lwExec_(c, userSaid) {
+  _lw.runReads = 0; lwClearTimer_();
+  var total = _lw.list.length;
+  if (c.cmd === 'stop') { _lw.phase = 'paused'; lwRender_(); lwSpeak_('Stopped on lead ' + (_lw.idx + 1) + '. Say call, WhatsApp, next, or close.'); return; }
+  if (c.cmd === 'close') { lwClose_(true); return; }
+  if (c.cmd === 'call') { lwAct_('call'); return; }
+  if (c.cmd === 'wa') { lwAct_('wa'); return; }
+  if (c.cmd === 'next') { _lw.runReads = 1; lwNext_(false); return; }
+  if (c.cmd === 'prev') { if (_lw.idx <= 0) { lwSpeak_('This is the first lead.'); return; } _lw.idx--; _lw.runReads = 1; lwRead_(false, false); return; }
+  if (c.cmd === 'repeat') { _lw.runReads = 1; lwRead_(false, false); return; }
+  if (c.cmd === 'full') { _lw.runReads = 1; lwRead_(true, false); return; }
+  if (c.cmd === 'goto') {
+    if (c.n < 1 || c.n > total) { lwSpeak_('There is no lead ' + c.n + '. There are ' + total + '.'); return; }
+    _lw.idx = c.n - 1; _lw.runReads = 1; lwRead_(false, false); return;
+  }
+}
+function lwBtn(a) {   // card buttons
+  if (!_lw.active) return;
+  if (a === 'stop') { lwClearTimer_(); lwSilence_(); _lw.phase = 'paused'; _lw.runReads = 0; lwRender_(); return; }
+  if (a === 'close') { lwSilence_(); lwClose_(false); return; }
+  _lw.runReads = 0;
+  if (a === 'next') { _lw.runReads = 1; lwNext_(false); return; }
+  if (a === 'prev') { if (_lw.idx <= 0) return; _lw.idx--; _lw.runReads = 1; lwRead_(false, false); return; }
+  if (a === 'full') { _lw.runReads = 1; lwRead_(true, false); return; }
+}
+// Called from handleCommand: true = it was a lead read-out command
+function lwHandle(text, t) {
+  if (_lw.active) {
+    var c = lwCommand_(t, _lw.phase);
+    if (c) { lwExec_(c, text); return true; }
+  }
+  var s = lwStartIntent_(t);
+  if (s) { lwStart(s.status, text); return true; }
+  return false;
+}
+
+// self-test used by DIAG: made-up leads in, exact read-outs and commands out (nothing is fetched, nothing is spoken)
+function leadWalkSelfTest() {
+  var bad = [];
+  var chk = function (ok, what) { if (!ok) bad.push(what); };
+  var now = new Date(2027, 0, 1, 14, 0, 0);
+  var ms = function (d, h, mi) { return new Date(2026, 11, d, h, mi || 0, 0).getTime(); };
+  var c1 = lwClip_('one two three four five', 3);
+  chk(c1.text === 'one two three' && c1.more === true && lwClip_('a b', 3).more === false, 'clip');
+  var en = lwEntries_('[2026/12/30, 10:15:32] Called him\n\n[2026/12/31, 09:00:00] No answer, try Monday');
+  chk(en.length === 2 && en[0] === 'Called him' && en[1] === 'No answer, try Monday', 'follow-up entries');
+  chk(lwDigits_('082 555 1234') === '0 8 2, 5 5 5, 1 2 3 4' && lwDigits_('') === '', 'phone digits');
+  chk(lwProduct_('Other').spoken === 'other, see the notes' && lwProduct_('Other: Hino tipper').spoken === 'other, Hino tipper' && lwProduct_('Scania R460').spoken === 'Scania R460' && lwProduct_('Otherwise Trucks').other === false, 'product other');
+  chk(lwAge_({ tsMs: ms(31, 9, 5) }, now) === 'yesterday' && lwAge_({ tsMs: ms(29, 9) }, now) === '3 days ago' && lwAge_({ tsMs: new Date(2027, 0, 1, 8, 7).getTime() }, now) === 'today at 08:07', 'age words');
+  var long = 'word '.repeat(60).trim();
+  var lead = { clientName: 'Piet Botha', icCode: 'IVA01003', icName: 'Sam', product: 'Other', clientPhone: '0825551234', comments: 'Needs a 3 ton truck ' + long + ' END', adminNotes: '[x] first note\n[y] second note\n[z] third note', tsMs: ms(31, 9), status: 'New' };
+  var sp = lwSpeech_(lead, 1, 3, 'new', false, now), spF = lwSpeech_(lead, 1, 3, 'new', true, now);
+  chk(/^New lead 1 of 3\. Piet Botha, sent in by Sam, yesterday\./.test(sp), 'speech start');
+  chk(/Product: other, see the notes\./.test(sp) && !/Product: Other\./.test(sp), 'speech other');
+  chk(/Number: 0 8 2, 5 5 5, 1 2 3 4\./.test(sp), 'speech number');
+  chk(/The contractor's note says: Needs a 3 ton truck/.test(sp) && /There is more on the card\./.test(sp) && !/END/.test(sp) && /END/.test(spF), 'speech contractor note cut and full');
+  chk(/Your follow-up notes say: second note\. Then: third note\. There are 1 older notes on the card\./.test(sp) && /first note\. Then: second note\. Then: third note\./.test(spF), 'speech follow-up notes');
+  var plain = lwSpeech_({ clientName: 'Ann', icCode: 'IVA01004', product: 'Volvo FH', clientPhone: '', comments: '', adminNotes: '' }, 2, 2, 'contacted', false, now);
+  chk(/^Contacted lead 2 of 2\./.test(plain) && /There is no phone number\./.test(plain) && !/note/.test(plain), 'speech no notes');
+  chk(lwAsk_(true, false).indexOf('call the lead or WhatsApp') > 0 && lwAsk_(false, true).indexOf('last lead') > 0, 'ask words');
+  var cmd = function (s, p) { var r = lwCommand_(s, p); return r ? r.cmd + (r.n ? r.n : '') : ''; };
+  chk(cmd('next') === 'next' && cmd('Next lead.') === 'next' && cmd('skip') === 'next' && cmd('go on') === 'next', 'cmd next');
+  chk(cmd('previous lead') === 'prev' && cmd('go back') === 'prev', 'cmd prev');
+  chk(cmd('call the lead') === 'call' && cmd('Jarvis, call him') === 'call' && cmd('yes call') === 'call' && cmd('please call') === 'call', 'cmd call');
+  chk(cmd('WhatsApp the lead') === 'wa' && cmd('whatsapp him') === 'wa' && cmd('send him a whatsapp') === 'wa', 'cmd whatsapp');
+  chk(cmd('stop') === 'stop' && cmd('close') === 'close' && cmd('repeat') === 'repeat' && cmd('read it all') === 'full' && cmd('read everything') === 'full', 'cmd stop close repeat full');
+  chk(cmd('go to lead 3') === 'goto3' && cmd('the second one') === 'goto2' && cmd('lead number four') === 'goto4' && cmd('number 2') === 'goto2', 'cmd go to');
+  chk(cmd('call Luanne') === '' && cmd('call the contractor') === '' && cmd('what is the weather') === '' && cmd('how many leads today') === '' && cmd('whatsapp Luanne the price') === '', 'other sentences are not taken');
+  chk(cmd('yes', 'paused') === 'next' && cmd('yes', 'asking') === '', 'yes only after the pause');
+  var st = function (s) { var r = lwStartIntent_(s); return r ? r.status : ''; };
+  chk(st('read me the new leads') === 'new' && st('show me the leads') === 'new' && st('go through the contacted leads') === 'contacted' && st('call the lead') === 'new' && st('WhatsApp the new lead') === 'new' && st('call the contacted lead') === 'contacted', 'start phrases');
+  chk(st('how many new leads today') === '' && st('list the leads') === '' && st('call the contractor') === '' && st('show me the won leads') === '' && st('any new leads') === '' && st('what is the weather') === '', 'start phrases left to the normal lists');
+  return bad;
+}
+
 // ── USAGE LIGHT (added 29 Dec 2026) ──────────────────────────────────────────
 // The dot in the header shows the free-allowance light (green / amber / red). Tap it for today's numbers.
 // Say or type "usage" to hear it. Numbers come from the server (action getUsage).
@@ -4333,6 +4663,16 @@ function runDiagnostics() {
   lines.push('CACHE — DIRECTORY  : ' + (Object.keys(jarvisContractorMap).length ? 'Loaded (' + Object.keys(jarvisContractorMap).length + ' IC codes)' : 'Not loaded'));
   var leadSelf; try { leadSelf = leadAnswersSelfTest(); } catch(e) { leadSelf = ['error: ' + e.message]; }
   lines.push('LEAD ANSWERS       : ' + (leadSelf.length ? 'FAIL (' + leadSelf.join(', ') + ')' : 'OK — lead lists come straight from the sheet (no AI), rules pass'));
+  var lwSelf; try { lwSelf = leadWalkSelfTest(); } catch(e) { lwSelf = ['error: ' + e.message]; }
+  var lwInfo = '';
+  if (jarvisCachedLeads && jarvisCachedLeads.leads) {
+    var lwL = jarvisCachedLeads.leads, lwNew = lwL.filter(function(l){ return leadStatusKey(l) === 'new'; });
+    var lwCon = lwL.filter(function(l){ return leadStatusKey(l) === 'contacted'; });
+    var lwN1 = lwL.filter(function(l){ return String(l.comments || '').trim(); }).length;
+    var lwN2 = lwL.filter(function(l){ return lwEntries_(l.adminNotes).length; }).length;
+    lwInfo = ' · ' + lwNew.length + ' new and ' + lwCon.length + ' contacted leads to read · ' + lwN1 + ' with a contractor note, ' + lwN2 + ' with follow-up notes';
+  }
+  lines.push('LEAD READ-OUT      : ' + (lwSelf.length ? 'FAIL (' + lwSelf.join(', ') + ')' : 'OK — read-out, notes and voice commands pass' + lwInfo));
   lines.push('─'.repeat(42));
   lines.push('BACKEND CONNECTIVITY — pinging endpoints…');
   content.textContent = lines.join('\n');
